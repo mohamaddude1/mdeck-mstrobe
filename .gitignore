@@ -1,0 +1,8 @@
+build/
+*.o
+*.d
+*.nbt
+__pycache__/
+*.pyc
+*.pem
+*.key

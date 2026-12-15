@@ -1,0 +1,32 @@
+--app
+mdeck-mstrobe
+--compat
+nbt_6.5_armv7
+--bridge
+1.20
+--bridge-uses
+show,controller
+--bridge-optional
+diag,touch,car-data,status,live-settings
+--bridge-diag
+40:read+control,43:read+control,44:read+control
+--bridge-cds
+driving.speedActual,driving.gear
+--setting
+default_mode|Default mode|wigwag|wigwag,police,covert,manual
+--setting
+flash_ms|Flash rate ms|250|250,400,550,700,850,1000
+--setting
+headlights_pct|Headlights pct|100|10,30,50,70,90,100
+--setting
+manual_steady|Manual steady|on|on,off
+--icon
+release/icon.png
+--name
+MDeck MStrobe
+--property
+Car|2019 BMW M5 F90 pre-LCI
+--property
+Outputs|BDC 40 + FLM 43/44
+--text
+Light patterns (wigwag, police, covert, manual steady). STOP hands every output back.
