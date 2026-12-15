@@ -1,8 +1,10 @@
-# MDeck MStrobe v0.4.0. Native QNX program: Diag is native-only (module/guest
-# Diag::init fails). Bridge 1.20, diag+car-data required caps, touch
-# optional, policy 40:read+control,43:read+control,44:read+control
-# parked-only (no drive), cds driving.speedActual+driving.gear,
-# status+live-settings mirrors. Desktop simulator renderer = host build with mock car
+# MDeck MStrobe v0.4.1. Native QNX program: Diag is native-only (module/guest
+# Diag::init fails). Bridge 1.20, touch optional, signed policy
+# 40:read+control+drive,43:read+control+drive,44:read+control+drive:
+# NO moving-car gate - patterns/manual can start and continue while
+# moving (legality/distraction = user responsibility; no park-warning
+# UI). No car-data requirement. STOP/exit/pause/watchdog hand-back
+# ungated. Desktop simulator renderer = host build with mock car
 # (sim only, never in the car binary).
 # Community layout: clone the NBTFoundry SDK as ../sdk (pinned in
 # release/sdk.ref) and unpack the NBT toolchain as ../nbt-toolchain,
@@ -22,21 +24,21 @@ export TMPDIR := $(abspath build)
 $(shell mkdir -p build screenshots)
 HOST_CXXFLAGS := -O2 -std=c++11 -Wall -Wextra -fno-exceptions -fno-rtti \
 	-Isrc $(NBT_SDK_INC) $(NBT_SDK_UI_INC)
-VERSION ?= 0.4.0
+VERSION ?= 0.4.1
 # SEQ has no default: the signing coordinator assigns a sequence
-# greater than the last signed build (0.3.7 was sequence 20012).
+# greater than the last signed build.
 SEQ ?=
 
 .PHONY: all test sim qnx libs-qnx package package-staging check clean icon
 all: test sim qnx
 
-# --- tests: exact frames + witness/transport + policy/package exactness ---
+# --- tests: exact frames + transport/no-gate + policy/package exactness ---
 build/test: tests/test_mstrobe.c src/mstrobe.c src/mstrobe.h
 	mkdir -p build
 	$(CC) -std=c99 -Wall -Wextra -Werror -O2 -fsanitize=address,undefined \
 		src/mstrobe.c tests/test_mstrobe.c -o $@
-build/test-witness: tests/test_witness.cpp src/witness.hpp \
-		src/transport_map.hpp src/mstrobe.h
+build/test-transport: tests/test_transport.cpp src/transport_map.hpp \
+		src/mstrobe.h
 	mkdir -p build
 	$(CXX) -O2 -std=c++11 -Wall -Wextra -Isrc $< -o $@
 build/test-settings: tests/test_settings.cpp src/settings.hpp \
@@ -53,9 +55,9 @@ build/test-wheel: tests/test_wheel.cpp src/pages.hpp src/ui.hpp \
 		-o build/mstrobe-wheel-test.o
 	$(CXX) $(HOST_CXXFLAGS) $< build/mstrobe-wheel-test.o \
 		$(UI_RENDER_LIBS) $(NBT_SDK_HOST_LIBS) -lm -lpthread -o $@
-test: build/test build/test-witness build/test-settings build/test-wheel
+test: build/test build/test-transport build/test-settings build/test-wheel
 	./build/test
-	./build/test-witness
+	./build/test-transport
 	./build/test-settings
 	./build/test-wheel
 	python3 tests/test_policy.py
@@ -124,7 +126,7 @@ package: qnx
 		echo "MANAGER_DIR with tools/package.py required (NBT Manager repo)"; \
 		echo "unsigned payload: make package-staging"; exit 1; }
 	@test -n "$(APP_KEY)" || { echo "APP_KEY (signing key, supplied by signer) required"; exit 1; }
-	@test -n "$(SEQ)" || { echo "SEQ (coordinator-assigned, >20012) required"; exit 1; }
+	@test -n "$(SEQ)" || { echo "SEQ (coordinator-assigned) required"; exit 1; }
 	python3 -c "import subprocess,sys; args=[l.strip() for l in \
 		open('release/package.args') if l.strip() and not l.startswith('#')]; \
 		sys.exit(subprocess.call([sys.executable, \

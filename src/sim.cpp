@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MPL-2.0
 /* Desktop simulator screenshot renderer: drives the real C engine
- * with the mock transport + parked witness, builds the real LVGL-kit
+ * with the mock transport (no moving-car gate), builds the real LVGL-kit
  * Pages and renders them at the F90 panel size 1440x540 to PPM
  * (Makefile converts to PNG). Mock data only - no car outputs. */
 #include <stdio.h>
@@ -60,8 +60,6 @@ AppState ready_state(Mock* mock, uint32_t now) {
   s.diag_available = true;
   ms_init(&s.engine, &mock_transport, mock, 1);
   ms_set_settings(&s.engine, s.settings, now);
-  mock_parked_witness(&s.engine, now);
-  s.gate = ms_gate_check(&s.engine, now);
   return s;
 }
 }  // namespace
@@ -83,7 +81,6 @@ int main(int argc, char** argv) {
   AppState run = ready_state(&mock, now);
   const ms_gate g = ms_start(&run.engine, MS_PAT_WIGWAG, now);
   printf("wigwag start gate=%d mock calls=%d\n", (int)g, mock.calls);
-  run.gate = ms_gate_check(&run.engine, now);
   rc |= render(dir, "02-wigwag-running", run, 4);
   snprintf(run.toast, sizeof(run.toast), "Wigwag running");
   rc |= render(dir, "09-running-toast", run, 4);
@@ -93,7 +90,6 @@ int main(int argc, char** argv) {
   ms_manual_toggle(&man.engine, MS_GRP_FL, 1, now);
   ms_manual_toggle(&man.engine, MS_GRP_HIGH, 1, now);
   man.screen = kManual;
-  man.gate = ms_gate_check(&man.engine, now);
   rc |= render(dir, "03-manual", man, 0);
   ms_stop(&man.engine, now + 250);
 
@@ -121,15 +117,15 @@ int main(int argc, char** argv) {
            "Stopped - outputs handed back");
   rc |= render(dir, "08-home-toast", stopped, 4);
 
-  AppState blocked = ready_state(&mock, now);
-  snprintf(blocked.gate_reason, sizeof(blocked.gate_reason),
-           "gear-not-park gear=1 speed=0 probe=timeout");
+  AppState blocked;
+  blocked.init();
+  blocked.diag_available = false;
   snprintf(blocked.toast, sizeof(blocked.toast),
-           "Can't start: gear-not-park gear=1 speed=0 probe=timeout");
-  rc |= render(dir, "10-home-blocked", blocked, 0);
+           "Diagnostics not available");
+  rc |= render(dir, "10-home-no-diag", blocked, 0);
   AppState blocked_man = blocked;
   blocked_man.screen = kManual;
-  rc |= render(dir, "11-manual-blocked", blocked_man, 0);
+  rc |= render(dir, "11-manual-no-diag", blocked_man, 0);
 
   AppState dead;
   dead.init();

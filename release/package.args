@@ -5,13 +5,11 @@ nbt_6.5_armv7
 --bridge
 1.20
 --bridge-uses
-show,controller,diag,car-data
+show,controller,diag
 --bridge-optional
 touch,status,live-settings
 --bridge-diag
-40:read+control,43:read+control,44:read+control
---bridge-cds
-driving.speedActual,driving.gear
+40:read+control+drive,43:read+control+drive,44:read+control+drive
 --setting
 default_mode|Default mode|wigwag|wigwag,police,covert,manual
 --setting
@@ -29,4 +27,4 @@ Car|2019 BMW M5 F90 pre-LCI
 --property
 Outputs|BDC 40 + FLM 43/44
 --text
-Light patterns (wigwag, police, covert, manual steady). STOP hands every output back.
+Light patterns. Can run while moving - legality/distraction is your responsibility. STOP hands back.

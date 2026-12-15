@@ -1,11 +1,14 @@
 #!/usr/bin/env python3
 """Fail if engine constants, release/package.args, or the release set
-drift: policy exactly 40:read+control,43:read+control,44:read+control
-(3 rules / 47 chars; read class = TesterPresent 3E 00 keepalive, <=12/160, parked-only - no drive verb), complete
+drift: policy exactly 40:read+control+drive,43:read+control+drive,
+44:read+control+drive (3 rules / 65 chars; read class =
+TesterPresent 3E 00 keepalive, <=12/160; drive lifts the Manager
+standing-still gate - NO moving-car gate, v0.4.1), complete
 package.args (--app/--compat/--bridge/--bridge-uses/--bridge-optional/
---bridge-diag/--bridge-cds/--icon/--name), car-data driving.speedActual+driving.gear for
-the speed==0/Park gate, bridge 1.20, touch optional, status +
-live-settings --setting mirrors of OPTIONS (<=6 choices each), icon present, BDC outputs / FLM pacing / 100%
+--bridge-diag/--icon/--name), NO car-data cap and NO --bridge-cds
+speed/gear declaration, no witness source/test left, bridge 1.20,
+touch optional, status + live-settings --setting mirrors of OPTIONS
+(<=6 choices each), icon present, BDC outputs / FLM pacing / 100%
 headlights pinned in the engine, and no dev-HMAC package artefacts
 (policy.json/app.json/dist/*.nbtapp/tools/package.py) left."""
 import os, re
@@ -18,7 +21,10 @@ assert "#define MS_BDC 0x40" in hdr
 assert "#define MS_FLM_L 0x43" in hdr and "#define MS_FLM_R 0x44" in hdr
 assert "#define MS_FLM_PACING_MS 250" in hdr
 assert "#define MS_HEADLIGHT_PWM 100" in hdr
-assert "#define MS_WITNESS_FRESH_MS 2000" in hdr
+assert "ms_witness" not in hdr and "ms_set_witness" not in hdr + src
+assert "speed_kmh" not in hdr and "gear_park" not in hdr
+assert not os.path.exists(os.path.join(APP, "src", "witness.hpp"))
+assert not os.path.exists(os.path.join(APP, "tests", "test_witness.cpp"))
 
 def parse_args(path):
     lines = [l.strip() for l in open(path) if l.strip()
@@ -33,18 +39,17 @@ def parse_args(path):
 
 a = parse_args(os.path.join(APP, "release", "package.args"))
 for flag in ("--app", "--compat", "--bridge", "--bridge-uses",
-             "--bridge-optional", "--bridge-diag", "--bridge-cds",
+             "--bridge-optional", "--bridge-diag",
              "--icon", "--name", "--text"):
     assert flag in a, flag
 assert a["--app"] == ["mdeck-mstrobe"]
 assert a["--compat"] == ["nbt_6.5_armv7"]
-# Bridge 1.20 unified. diag + car-data REQUIRED (v0.4.0 car fix:
-# optional degraded to Ready-but-blocked; Manager host publishes
-# the speed name its parked check reads only when granted).
-# touch optional; status + live-settings optional.
+# Bridge 1.20 unified. diag REQUIRED; NO car-data (no moving-car
+# gate to feed). touch optional; status + live-settings optional.
 assert a["--bridge"] == ["1.20"]
 uses = a["--bridge-uses"][0].split(",")
-assert uses == ["show", "controller", "diag", "car-data"], uses
+assert uses == ["show", "controller", "diag"], uses
+assert "car-data" not in uses
 optional = a["--bridge-optional"][0].split(",")
 assert optional == ["touch", "status", "live-settings"], optional
 assert "runner" not in optional
@@ -60,10 +65,12 @@ for setting in a["--setting"]:
     assert 1 <= len(choices.split(",")) <= 6
     assert default in choices.split(",")
 pol = a["--bridge-diag"][0]
-assert pol == "40:read+control,43:read+control,44:read+control", pol
+assert pol == "40:read+control+drive,43:read+control+drive,44:read+control+drive", pol
+assert len(pol) == 65, len(pol)
 assert len(pol.split(",")) <= 12 and len(pol) <= 160
-assert "drive" not in pol  # parked-only, keep it that way
-assert a["--bridge-cds"] == ["driving.speedActual,driving.gear"]
+assert pol.count("+drive") == 3  # Manager must forward while moving
+assert "--bridge-cds" not in a  # no speed/gear declaration
+assert "driving." not in open(os.path.join(APP, "release", "package.args")).read()
 assert a["--icon"] == ["release/icon.png"]
 assert a["--name"] == ["MDeck MStrobe"]
 icon = os.path.join(APP, "release", "icon.png")
@@ -88,9 +95,10 @@ for dirpath, _dirs, files in os.walk(APP):
         assert not fn.endswith(".nbtapp"), fn
 
 mk = open(os.path.join(APP, "Makefile")).read()
-assert "VERSION ?= 0.4.0" in mk
-print("mstrobe policy/package.args exact: bridge 1.20, diag+"
-      "car-data required, touch optional, 40:read+control,43:read+control,44:read+control "
-      "(3 rules/47 chars, no drive), cds speedActual+gear, "
-      "status+live-settings --setting x4, version 0.4.0, icon, "
-      "no dev-HMAC artefacts")
+assert "VERSION ?= 0.4.1" in mk
+print("mstrobe policy/package.args exact: bridge 1.20, diag "
+      "required, no car-data/cds, touch optional, "
+      "40:read+control+drive,43:read+control+drive,"
+      "44:read+control+drive (3 rules/65 chars), "
+      "status+live-settings --setting x4, version 0.4.1, icon, "
+      "no witness gate, no dev-HMAC artefacts")

@@ -1,8 +1,10 @@
 /* MStrobe native (NBTFoundry SDK) - the reference F90 pre-LCI.
  * Pure C99 engine. Production transport = nbt::app::Diag in the native
  * QNX program (src/main.cpp): 2F/31/2E via Diag::request under the
- * signed parked-only policy 40:read+control,43:read+control,
- * 44:read+control (bridge 1.20 control, no `drive` verb; read class
+ * signed policy 40:read+control+drive,
+ * 43:read+control+drive,44:read+control+drive (bridge 1.20;
+ * `drive` lifts the Manager standing-still gate so patterns can
+ * start/continue while moving; read class
  * is for TesterPresent 3E 00 keepalive - bridge diag-bridge.md:
  * control allows 10 01/03 + 2E/2F/31, read allows 3E 00). policy_signed means that signed diag
  * channel was granted (Diag::init()); there is no dev/HMAC policy
@@ -20,8 +22,10 @@
  *  100% (editable in Options, persisted by the app shell).
  *  Manual indicators steady by default (editable: steady off blinks
  *  the manual selection at the flash rate).
- *  No geofence restrictions. Parked gates only (internal safety
- *  gate + hand-back; no park-warning banner in the UI). Legality of
+ *  No geofence restrictions and NO moving-car gate: patterns and
+ *  manual toggles can start and continue while moving. Legality
+ *  and distraction are the user's responsibility; there is no
+ *  park-warning UI. STOP/exit/pause/watchdog hand-back is ungated.
  *  any pattern is the user's responsibility (see README).
  */
 #ifndef MSTROBE_H
@@ -37,7 +41,6 @@ extern "C" {
 #define MS_FLM_L 0x43
 #define MS_FLM_R 0x44
 #define MS_FLM_PACING_MS 250
-#define MS_WITNESS_FRESH_MS 2000
 #define MS_KEEPALIVE_MS 1500
 #define MS_HEADLIGHT_PWM 100
 
@@ -47,18 +50,9 @@ extern "C" {
 typedef int (*ms_transport_fn)(void *ctx, uint8_t target, const uint8_t *uds,
                                size_t len, uint8_t *resp, size_t *resp_len);
 
-typedef struct {
-  int16_t speed_kmh_x10; /* 0 required */
-  int gear_park;         /* 1 required */
-  int brake_on;          /* displayed in UI, not gated (witness may lack it) */
-  uint32_t at_ms;        /* witness timestamp, must be fresh */
-  int valid;
-} ms_witness;
-
-typedef enum {
-  MS_GATE_OK = 0, MS_GATE_UNSIGNED_POLICY, MS_GATE_NO_WITNESS,
-  MS_GATE_STALE_WITNESS, MS_GATE_MOVING, MS_GATE_NOT_PARK
-} ms_gate;
+/* Start result. The ONLY refusal is a missing signed diag
+ * channel; there is no speed/Park/witness gate (v0.4.1). */
+typedef enum { MS_GATE_OK = 0, MS_GATE_UNSIGNED_POLICY } ms_gate;
 
 typedef enum { MS_PAT_NONE = 0, MS_PAT_WIGWAG, MS_PAT_POLICE, MS_PAT_COVERT,
                MS_PAT_MANUAL } ms_pattern;
@@ -99,7 +93,6 @@ typedef struct {
   ms_transport_fn send;
   void *ctx;
   int policy_signed; /* signed diag channel granted (Diag::init()) */
-  ms_witness witness;
   ms_pattern running;
   unsigned held_mask;        /* BDC outputs currently held by us */
   unsigned session_mask;     /* bit0 BDC, bit1 FLM_L, bit2 FLM_R */
@@ -134,30 +127,29 @@ void ms_init(ms_engine *e, ms_transport_fn send, void *ctx, int policy_signed);
  * headlight % re-sent to any lit FLM side (pacing respected),
  * manual steady/blink re-applied at once. Never starts anything. */
 void ms_set_settings(ms_engine *e, ms_settings s, uint32_t now_ms);
-void ms_set_witness(ms_engine *e, ms_witness w);
-ms_gate ms_gate_check(const ms_engine *e, uint32_t now_ms);
+ms_gate ms_gate_check(const ms_engine *e);
 /* Start pattern (MANUAL = steady toggles). Switching stops the old pattern
  * first (full hand-back). Returns gate result; on failure sends nothing. */
 ms_gate ms_start(ms_engine *e, ms_pattern p, uint32_t now_ms);
-/* Advance pattern, pacing deferrals, keepalive; auto-STOP if gate is lost. */
+/* Advance pattern, pacing deferrals, keepalive. Never auto-STOPs
+ * on movement: there is no movement input at all. */
 void ms_tick(ms_engine *e, uint32_t now_ms);
-/* Manual steady toggle; gate-checked for ON / starting manual.
- * OFF while manual runs is ungated (safe direction, like STOP). */
+/* Manual steady toggle. ON needs only the signed diag channel
+ * (no moving-car gate); OFF while manual runs is ungated. */
 ms_gate ms_manual_toggle(ms_engine *e, ms_group g, int on, uint32_t now_ms);
-/* STOP: always allowed, even with gate lost / unsigned. Ends D542, hands
+/* STOP: always allowed, even unsigned / while moving. Ends D542, hands
  * back all six BDC outputs per-output whenever the BDC session was
  * opened (covers a held-on frame whose reply was lost), stops FLM
  * routines (31 02 30 00) on every opened FLM session and closes
  * every opened session with 10 01. */
 void ms_stop(ms_engine *e, uint32_t now_ms);
-/* Fail-safe STOP for pause/stopping, exit and watchdog/witness
+/* Fail-safe STOP for pause/stopping, exit and UI watchdog
  * timeout: ungated like ms_stop, but attempts hand-back on all
  * three ECUs whether or not session_mask/held_mask still remember
  * them (state lost to a timeout or desync must not strand outputs):
  * BDC 0x40 ReturnControl (2F 45 01 00 <out>) for all six outputs,
  * FLM 0x43/0x44 routine stop (31 02 30 00), then default session
- * (10 01) on 43/44/40. A manager kNotParked refusal is the
- * manager's call; the app always attempts. Caller skips it only
+ * (10 01) on 43/44/40. The app always attempts, moving or not. Caller skips it only
  * when no diag channel was ever granted / nothing was ever run. */
 void ms_stop_failsafe(ms_engine *e, uint32_t now_ms);
 const char *ms_gate_str(ms_gate g);

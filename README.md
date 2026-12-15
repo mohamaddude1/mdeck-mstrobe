@@ -1,88 +1,60 @@
-# MDeck MStrobe v0.4.0 (native SDK)
+# MDeck MStrobe v0.4.1 (native SDK)
 
 Exterior light patterns (wigwag, police, covert, manual) for the
 reference car, a 2019 BMW F90 M5 pre-LCI (NBTevo_W20204I, 1440x540),
 driven natively over the NBTFoundry SDK diagnostic bridge: FLM01
 headlamp modules (0x43/0x44) for high beam / DRL, BDC (0x40) held
 outputs for indicators. App id `mdeck-mstrobe`, bridge 1.20, signed
-diag policy `40:read+control,43:read+control,44:read+control`
-(parked-only, no `drive` verb).
+diag policy `40:read+control+drive,43:read+control+drive,44:read+control+drive`.
 
-> **Warning - read before installing.** This app controls exterior
-> lights, including flashing patterns that imitate emergency-vehicle
-> lighting. Use it only where that is legal: off public roads, at
-> shows, or on private property, and only while parked. **Legality is
-> entirely the user's responsibility**; flashing-light laws vary by
-> jurisdiction and penalties can be severe. The authors provide this
-> software under MPL-2.0 with no warranty and accept no liability for
-> its use. If in doubt, do not install it.
+> **Warning - no moving-car gate (v0.4.1).** Patterns and manual
+> toggles can start and continue **while the car is moving**. There is
+> no speed/Park/witness check, no auto-STOP on movement and no
+> park-warning UI. Flashing exterior-light patterns may be illegal
+> on public roads and can distract the driver and others.
+> **Legality and distraction are entirely the user's
+> responsibility.** Use only where legal; if in doubt, do not
+> install or do not run it. STOP, exit, pause and the UI watchdog
+> still hand every output back, ungated, exactly as before.
 >
 > **Car proof is pending.** This native build has passed host tests,
 > simulator renders (mock car) and a QNX ARM build only. It has **not**
-> yet been proven end-to-end in a car through the signed bridge:
-> bridge pass-through of `10 03`/`31` to the FLMs, STOP hand-back
-> while moving, and fault-code fallout are all still to verify parked
-> (see `PREFLIGHT.md`). The underlying BDC/FLM01 output map was
-> captured on the reference F90; **the FLM01 channel map and gear
-> encoding are F90-specific and may not fit other cars** - on a
-> different car the patterns could light the wrong channels or not
-> start at all. Verify on your own car, parked, one output at a time,
-> before trusting any pattern.
+> yet been proven end-to-end in a car through the signed bridge.
+> The BDC/FLM01 output map was captured on the reference F90 and
+> **may not fit other cars** - on a different car the patterns could
+> light the wrong channels. Verify on your own car, one output at a
+> time, before trusting any pattern. Installing v0.4.1 may require
+> re-approving the added `drive` permission ("control the car even
+> while driving") in the Manager.
 
 ## Safety case
 
-Exterior light control is the highest-risk capability in this app, so
-the design is fail-closed at every layer:
-
-- **Parked-only signed policy.** The package requests
-  `40:read+control,43:read+control,44:read+control` with **no
-  `drive` verb**: the Manager forwards control frames only when the
-  car is known to stand still. The `read` class exists only for the
-  TesterPresent `3E 00` keepalive. Nothing in the app can widen this;
-  it is fixed in `release/package.args` and asserted by
+- **No moving-car gate, by design (v0.4.1).** The signed policy
+  requests `read+control+drive` on BDC 0x40 and FLM01 0x43/0x44;
+  the `drive` verb lifts the Manager standing-still gate, and the
+  app itself has no speed/Park/witness check, no car-data cap, no
+  auto-STOP on movement and no park-warning UI. Patterns/manual
+  can start and continue while moving. Legality/distraction is
+  the user's responsibility (warning above). The `read` class
+  exists only for the TesterPresent `3E 00` keepalive. The policy
+  is fixed in `release/package.args` and asserted by
   `tools/check_policy.py` in `make test`.
-- **Fresh speed-0 + Park gate before any output.** Starting a pattern
-  requires fresh (<=2 s) iDrive `driving.speedActual` exactly 0
-  (missing/stale/sentinel/>0 all fail closed) and `driving.gear` in
-  Park (numeric 3 on the reference F90, or explicit Park text), plus
-  the Manager's own parked enforcement on every control frame
-  (control without `drive` is refused `kNotParked` unless the
-  Manager reads speed 0). A harmless hand-back probe still runs
-  before start, but a probe timeout/no-route/busy no longer vetoes
-  fresh Park + 0 (the v0.3.9 car bug: Ready on screen, every start
-  blocked in Park at speed 0); an explicit `kNotParked` verdict and
-  probe refused/malformed/no-channel still veto. A blocked start
-  sends **zero output frames** - only the hand-back probe may have
-  been sent - and shows the exact gate reason (raw gear/speed +
-  probe status) on screen and in the log. There is deliberately no
-  park-warning banner in the UI; this README warning is the
-  user-facing notice.
-- **Auto-STOP on witness loss.** While running, the witness is
-  re-probed every 1 s; movement, a `kNotParked` verdict, stale
-  speed/gear, or a transport timeout stops the pattern and hands
-  every output back.
 - **STOP is never gated.** STOP is visible on every screen and its
-  hand-back frames ignore the parked gate and FLM pacing: it ends
-  the D542 timed function (ticks=1), returns all six BDC outputs
-  per-output (ReturnControl, busy-retried, held-off last resort),
-  stops FLM routines (`31 02 30 00`) and closes sessions (`10 01`).
+  hand-back frames ignore FLM pacing: it ends the D542 timed
+  function (ticks=1), returns all six BDC outputs per-output
+  (ReturnControl, busy-retried, held-off last resort), stops FLM
+  routines (`31 02 30 00`) and closes sessions (`10 01`).
 - **Exit, pause and watchdog hand back too.** Every exit route
   (Exit tile, BACK on home, MENU, long BACK), pause/stopping
   (SIGTERM / iDrive retake) and a UI-watchdog timeout (>3 s main
   loop silent while running) run the same ungated failsafe
   hand-back on 0x40/0x43/0x44, even if session state has desynced.
-  Residual risk, stated plainly: if the Manager also refuses
-  hand-back frames while moving, the ECUs' own IO-control timeout
-  reclaim is the backstop - verify hand-back parked before patterns.
 - **FLM pacing.** FLM01 routine frames are paced >=250 ms per side
   (deferred and coalesced), so patterns cannot flood the headlamp
   modules; the flash-rate setting floor is the same 250 ms.
 - **Manual means steady.** Manual toggles are steady on/off by
-  default (blinking only if the user turns "Manual steady" off), and
-  patterns never auto-start: opening the app lights nothing.
-  Turning a manual group **off** while manual is running is never
-  gate-blocked (the safe direction, like STOP); turning on, or
-  toggling when manual is not running, stays fully gated.
+  default (blinking only if the user turns "Manual steady" off),
+  and patterns never auto-start: opening the app lights nothing.
 
 **Native QNX program, not module/guest** - SDK Diag (`nbt::app::Diag`)
 is native-only; `init()` fails in modules/guests. UI is the SDK LVGL
@@ -137,10 +109,10 @@ Toasts ("Settings saved", "Diagnostics not available", ...) draw
 in reserved space — the hero card on home, the status band on
 Manual/Options — never over STOP/Back/Exit, and tiles never move
 when one appears. Running shows an **ACTIVE** warning plus
-"Auto-stops if the car moves". Not running, the hero shows Ready
-only when the gate really passes; otherwise "Can't start" plus the
-exact factual gate reason (raw gear/speed + probe status). There
-is no park-warning banner. BACK in Manual/Options goes back one
+"STOP hands everything back" (there is no auto-stop on
+movement and no park-warning text). Not running, the hero shows
+Ready when the signed diag channel was granted, otherwise
+"Not connected". BACK in Manual/Options goes back one
 screen (swipe right on touch is BACK too). Touch: tap or hold a
 tile to choose it, drag vertically to scroll focus; touch
 rectangles survive static-screen rebuilds (keyed to the drawn
@@ -175,87 +147,68 @@ geofence restrictions (legality is the user's responsibility).
 ## Signed policy
 
 `release/package.args` is complete (`--app mdeck-mstrobe/--compat
-nbt_6.5_armv7/--bridge 1.20/--bridge-uses show,controller,diag,car-data/
+nbt_6.5_armv7/--bridge 1.20/--bridge-uses show,controller,diag/
 --bridge-optional touch,status,live-settings/
---bridge-diag 40:read+control,43:read+control,44:read+control/
---bridge-cds driving.speedActual,driving.gear/--setting x4/
---icon/--name MDeck MStrobe/--text`): 3 rules / 47
-chars (cap 12/160; read class exists for TesterPresent `3E 00`),
-**parked-only — no `drive` verb, keep it that way**. Bridge 1.20
-unified; `diag` + `car-data` are **required** caps (optional could
-silently degrade to Ready-but-blocked, and the Manager host only
-publishes the speed name its parked check reads when car-data is
-granted); `touch` stays optional, never in uses. Icon is own artwork (`tools/make_icon.py`).
-**No dev/HMAC signer**: the old `policy.json` / `app.json` / `.nbtapp`
-source-zip package is deleted; signing is the Manager packager +
+--bridge-diag 40:read+control+drive,43:read+control+drive,44:read+control+drive/
+--setting x4/--icon/--name MDeck MStrobe/--text`): 3 rules / 65
+chars (cap 12/160; read class exists for TesterPresent `3E 00`;
+`drive` lifts the Manager standing-still gate so control frames
+are forwarded while moving). There is **no car-data cap and no
+`--bridge-cds` speed/gear declaration**. Bridge 1.20 unified;
+`diag` is a required cap; `touch` stays optional, never in uses.
+Installing this update may require re-approving the added drive
+permission ("control the car even while driving") in the
+Manager; if it is not approved, control frames while moving may
+be refused `kNotParked` (logged; the app itself never vetoes or
+auto-STOPs on that). Icon is own artwork (`tools/make_icon.py`).
+**No dev/HMAC signer**: signing is the Manager packager +
 production key only, supplied by the signer at packaging time; no key is in this repo. `policy_signed` means
 the signed diag channel was granted (`Diag::init()`).
 
-## Transport + witness seams (implemented)
+## Transport seam (implemented)
 
-`src/main.cpp`: a worker thread owns the engine, `nbt::app::Diag` and
-car-data, ticks ≥ every 50 ms, publishes UI snapshots. Engine frames
-`10`/`2E`/`2F`/`31`/`3E` all go via `Diag::request` (500 ms timeout),
-nothing absorbed: bridge policy `control` allows `10 01/03`+`2E/2F/31`
-parked, `read` allows TesterPresent `3E 00` (engine keepalive every
-1.5 s while running; `3E 80` is not bridge-listed and the Manager
-host promises no tester-present of its own — preflight audit
-2026-12-14, see `PREFLIGHT.md`). First parked car test proves the
-bridge passes `10 03`+`31` to 0x43/0x44 (an ECU NRC is logged with
-ECU/service/rc and shown, never hidden). Status mapping is pure and host-tested
-(`src/transport_map.hpp`): `7F` answer = that NRC, timeout/no-route =
--1, busy = NRC 0x21 (hand-back retry), `kNotParked` kills the witness.
+`src/main.cpp`: a worker thread owns the engine and
+`nbt::app::Diag`, ticks >= every 50 ms, publishes UI snapshots.
+Engine frames `10`/`2E`/`2F`/`31`/`3E` all go via `Diag::request`
+(500 ms timeout), nothing absorbed: bridge policy `control`
+allows `10 01/03`+`2E/2F/31`, `drive` lifts standing-still from
+control, `read` allows TesterPresent `3E 00` (engine keepalive
+every 1.5 s while running; `3E 80` is not bridge-listed and the
+Manager host promises no tester-present of its own). An ECU NRC
+is logged with ECU/service/rc, never hidden. Status mapping is
+pure and host-tested (`src/transport_map.hpp`): `7F` answer =
+that NRC, timeout/no-route = -1, busy = NRC 0x21 (hand-back
+retry), `kNotParked` = NRC 0x22 logged only (drive grant missing;
+never a veto or auto-STOP in the app).
 
-Parked witness (`src/witness.hpp`, host-tested gate matrix),
-fail-closed and correctly accepting Park + 0:
-
-1. **Gear Park fresh (≤2 s)** — iDrive car data `driving.gear`,
-   1=N, 2=R, 3=P (captured encoding, `kCdsGearParkNumeric`), explicit
-   `P`/`Park` also counts. Unknown/stale/not-Park blocks.
-2. **Speed exactly 0 fresh (≤2 s)** — `driving.speedActual`;
-   known-zero only (missing/stale/sentinel 65535/>0 fail closed).
-3. **Manager parked enforcement** — control without `drive` is
-   forwarded only when the Manager's own `driving.speedActual` read
-   is 0; otherwise every control/session frame is refused
-   `kNotParked`. An explicit `kNotParked` verdict vetoes start and
-   auto-STOPs a running pattern (expires after 2 s; each start
-   re-probes).
-
-The harmless hand-back probe still runs before start (1500 ms
-timeout, route/policy proof, gear/speed re-polled after it so a
-slow probe cannot stale Park + 0), but a probe timeout/no-route/
-busy no longer vetoes fresh Park + 0 — that was the v0.3.9 car
-bug. Probe refused/malformed/no-channel still vetoes. The exact
-gate reason (e.g. `gear-not-park gear=1 speed=0 probe=timeout`)
-is shown on the hero/manual band and in the log; there is no
-park-warning banner.
-
-Gate failure sends **zero output frames** (only the hand-back probe
-may have been sent). Witness loss/movement/timeout mid-run
-auto-STOPs. STOP is never gated and ignores FLM pacing: ends D542
-(ticks=1), hands back all six BDC outputs per-output (ReturnControl
-`2F 45 01 00 <out>`; retry busy ×3, long form on NRC 12/13/31,
-held-off last resort), stops FLM routines (`31 02 30 00`) and
-closes sessions (`10 01` FLMs, then BDC). Pause/stopping
-(SIGTERM/iDrive retake), exit and UI-watchdog timeout (>3 s main
-loop silent while running) use `ms_stop_failsafe`: same ungated
-hand-back attempted on 0x40/0x43/0x44 even if session/held state
-desynced. Heartbeat is `lifecycle.tick()` each UI loop plus
-`Lifecycle::Beat` around the blocking worker join on exit, so
-hand-back is not killed as silent. Residual risk to prove parked: if the Manager also blocks
-hand-back frames while moving (`kNotParked`), BDC IO-control timeout
-reclaim is the backstop — verify hand-back on the first car test
-before any pattern. Health check (`NBT_LAUNCH=check`) exits 0 with
-no window and no diag. The car build never fakes diag or witness
-(mock only in the sim renderer).
+**There is no witness/speed/Park gate** (removed entirely in
+v0.4.1, along with the car-data cap, the `--bridge-cds`
+declaration and the start probe): a start/manual toggle needs
+only the signed diag channel and sends its frames at once,
+moving or not, and `ms_tick` never auto-STOPs on movement.
+Manual group OFF while manual runs is ungated (safe direction,
+like STOP). STOP is never gated and ignores FLM pacing: ends
+D542 (ticks=1), hands back all six BDC outputs per-output
+(ReturnControl `2F 45 01 00 <out>`; retry busy x3, long form on
+NRC 12/13/31, held-off last resort), stops FLM routines
+(`31 02 30 00`) and closes sessions (`10 01` FLMs, then BDC).
+Pause/stopping (SIGTERM/iDrive retake), exit and UI-watchdog
+timeout (>3 s main loop silent while running) use
+`ms_stop_failsafe`: same ungated hand-back attempted on
+0x40/0x43/0x44 even if session/held state desynced. Heartbeat is
+`lifecycle.tick()` each UI loop plus `Lifecycle::Beat` around
+the blocking worker join on exit, so hand-back is not killed as
+silent. Health check (`NBT_LAUNCH=check`) exits 0 with no window
+and no diag. The car build never fakes diag (mock only in the
+sim renderer).
 
 ## Single- / twin-DME compatibility
 
 MStrobe has **no DME dependency and no DME setting** - deliberately.
 It never talks to an engine ECU (no 0x12/0x13 diag targets, no
 twin-bank or powertrain logic): lighting is BDC (0x40) held outputs
-plus FLM01 headlamp modules (0x43/0x44), and the parked gate reads
-only iDrive car data (`driving.speedActual`, `driving.gear`). So it
+plus FLM01 headlamp modules (0x43/0x44), and it reads no car
+data at all. So it
 behaves identically on single-DME and twin-DME cars; what decides
 whether it works on a given car is the BDC/FLM01 hardware and
 channel/output map (captured on the reference F90, may differ
@@ -266,7 +219,7 @@ There is nothing to configure for engine type.
 
 ```sh
 make test            # exact-frame engine + settings tests (ASan+UBSan) +
-                     # witness/transport + settings/nav + policy exactness
+                     # transport/no-gate + settings/nav + policy exactness
 make sim             # LVGL screenshot renders -> screenshots/*.png (mock)
 make qnx             # build/mdeck-mstrobe-qnx (QNX 6.5 ARMv7)
 make check           # test + qnx + kdMain/static-init checks
@@ -282,10 +235,30 @@ SDK/toolchain defaults: `../sdk` (pinned in `release/sdk.ref`) and
 The payload is `build/mdeck-mstrobe-qnx`. Each app builds the SDK
 into its own `build/sdk`; `TMPDIR=build`.
 
-Car-proven: **not yet** - host tests, sim renders (mock data) and a
-QNX ARM binary only. First car steps, in order, parked: signed
-install, gate blocked = zero output frames, one manual toggle, STOP
-hand-back verified per output, then patterns (see `PREFLIGHT.md`).
+Car-proven: **not yet** for v0.4.1 - host tests, sim renders
+(mock data) and a QNX ARM binary only; the no-gate/drive
+behaviour is not car-proven and the Manager drive grant may
+need re-approval on install. First car steps, in order: signed
+install + approve drive permission, one manual toggle, STOP
+hand-back verified per output, then patterns (see
+`PREFLIGHT.md`).
+
+## Screenshots
+
+Simulator renders of the real 1440x540 UI (mock car, original
+MDECK marks - no third-party logos, no car photos):
+
+| Home - Ready | Wigwag running |
+|---|---|
+| ![Home, Ready](screenshots/01-home-ready.png) | ![Wigwag running, ACTIVE](screenshots/02-wigwag-running.png) |
+
+| Manual toggles | Options |
+|---|---|
+| ![Manual steady toggles](screenshots/03-manual.png) | ![Options](screenshots/04-options.png) |
+
+More renders in [`screenshots/`](screenshots/): edited options,
+toasts, and the diagnostics-unavailable screens
+(`10-home-no-diag.png`, `11-manual-no-diag.png`).
 
 ## Licence
 

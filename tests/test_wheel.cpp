@@ -287,7 +287,7 @@ int main() {
   // v0.3.8: visible Exit on home, reserved-space toast (SDK page
   // toast must stay NULL and tile geometry must not move when a
   // toast appears, so STOP/Back are never covered or shifted),
-  // ACTIVE running warning with the auto-stop lockout line.
+  // ACTIVE running warning (no moving-car gate).
   {
     static View v;
     nbt::ui::Frame frame; frame.width = 1440; frame.height = 540;
@@ -327,17 +327,19 @@ int main() {
     CK(v.actions[4] == kActStop && v.actions[5] == kActOptions &&
        v.actions[6] == kActExit);
     CK(strcmp(v.model.tiles[6].title, "Exit app") == 0);
-    // Running: ACTIVE pill + lockout line, no park text.
+    // Running: ACTIVE pill + STOP line, no park/auto-stop text.
     s.engine.running = MS_PAT_WIGWAG;
     v.build(s, p, 4);
     CK(strcmp(v.model.pill, "ACTIVE") == 0);
-    CK(strstr(v.model.sub, "Auto-stops if the car moves") != NULL);
+    CK(strstr(v.model.sub, "STOP hands everything back") != NULL);
+    CK(strstr(v.model.sub, "Auto-stops") == NULL);
     CK(strstr(v.model.sub, "Park") == NULL);
     CK(strcmp(v.model.tiles[0].pill, "ACTIVE") == 0);
     s.screen = kManual; s.engine.running = MS_PAT_MANUAL;
     v.build(s, p, 0);
     CK(strcmp(v.model.pill, "ACTIVE") == 0);
-    CK(strstr(v.model.headline, "Auto-stops if the car moves") != NULL);
+    CK(strstr(v.model.headline, "STOP hands everything back") != NULL);
+    CK(strstr(v.model.headline, "Auto-stops") == NULL);
     free(frame.pixels);
   }
   printf("test_wheel %d/%d\n", total - fails, total);

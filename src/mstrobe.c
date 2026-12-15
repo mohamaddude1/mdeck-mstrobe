@@ -202,9 +202,8 @@ void ms_init(ms_engine *e, ms_transport_fn send, void *ctx, int policy_signed) {
 
 void ms_set_settings(ms_engine *e, ms_settings s, uint32_t now) {
   e->settings = ms_settings_clamped(s);
-  /* Store always; only touch outputs while the safety gate holds
-   * (a lost gate auto-STOPs on the next tick instead). */
-  if (e->running == MS_PAT_NONE || ms_gate_check(e, now) != MS_GATE_OK)
+  /* Store always; touch outputs only while something runs. */
+  if (e->running == MS_PAT_NONE)
     return;
   if (e->running == MS_PAT_MANUAL) {
     /* Re-apply the manual selection under the new steady/blink rule
@@ -225,29 +224,20 @@ void ms_set_settings(ms_engine *e, ms_settings s, uint32_t now) {
     flm_resend(e, 1, now);
   }
 }
-void ms_set_witness(ms_engine *e, ms_witness w) { e->witness = w; }
-ms_gate ms_gate_check(const ms_engine *e, uint32_t now) {
-  if (!e->policy_signed) return MS_GATE_UNSIGNED_POLICY;
-  if (!e->witness.valid) return MS_GATE_NO_WITNESS;
-  if ((uint32_t)(now - e->witness.at_ms) > MS_WITNESS_FRESH_MS) return MS_GATE_STALE_WITNESS;
-  if (e->witness.speed_kmh_x10 != 0) return MS_GATE_MOVING;
-  if (!e->witness.gear_park) return MS_GATE_NOT_PARK;
-  return MS_GATE_OK;
+ms_gate ms_gate_check(const ms_engine *e) {
+  /* No speed/Park/witness gate: only the signed diag channel. */
+  return e->policy_signed ? MS_GATE_OK : MS_GATE_UNSIGNED_POLICY;
 }
 const char *ms_gate_str(ms_gate g) {
   switch (g) {
-    case MS_GATE_OK: return "Parked - ready";
-    case MS_GATE_UNSIGNED_POLICY: return "Policy not signed - outputs locked";
-    case MS_GATE_NO_WITNESS: return "No parked witness";
-    case MS_GATE_STALE_WITNESS: return "Parked witness stale";
-    case MS_GATE_MOVING: return "Vehicle moving - outputs locked";
-    case MS_GATE_NOT_PARK: return "Not in Park - outputs locked";
+    case MS_GATE_OK: return "Ready";
+    case MS_GATE_UNSIGNED_POLICY: return "Diagnostics not available";
   }
   return "?";
 }
 
 ms_gate ms_start(ms_engine *e, ms_pattern p, uint32_t now) {
-  ms_gate g = ms_gate_check(e, now);
+  ms_gate g = ms_gate_check(e);
   size_t count; const step *steps;
   e->last_gate = g;
   if (g != MS_GATE_OK) return g; /* sends nothing */
@@ -266,9 +256,7 @@ ms_gate ms_start(ms_engine *e, ms_pattern p, uint32_t now) {
 void ms_tick(ms_engine *e, uint32_t now) {
   int side;
   if (e->running == MS_PAT_NONE) return;
-  if (ms_gate_check(e, now) != MS_GATE_OK) { /* movement/loss: hand back now */
-    e->last_gate = ms_gate_check(e, now); ms_stop(e, now); return;
-  }
+  /* No movement auto-STOP: tick keeps the pattern running. */
   for (side = 0; side < 2; side++)
     if (e->flm_pending_valid[side] &&
         (uint32_t)(now - e->flm_last_ms[side]) >= MS_FLM_PACING_MS)
@@ -297,12 +285,11 @@ void ms_tick(ms_engine *e, uint32_t now) {
 }
 
 ms_gate ms_manual_toggle(ms_engine *e, ms_group grp, int on, uint32_t now) {
-  ms_gate g = ms_gate_check(e, now);
+  ms_gate g = ms_gate_check(e);
   e->last_gate = g;
   /* Turning a manual group OFF while manual is running is the safe
-   * direction and is never gate-blocked (like STOP); turning ON,
-   * or toggling when manual is not running (which would start it),
-   * stays fully gated. */
+   * direction and is never blocked (like STOP). Turning ON needs
+   * only the signed diag channel - no moving-car gate. */
   if (g != MS_GATE_OK && (on || e->running != MS_PAT_MANUAL)) return g;
   if (e->running != MS_PAT_MANUAL) {
     g = ms_start(e, MS_PAT_MANUAL, now); if (g != MS_GATE_OK) return g;
@@ -366,7 +353,7 @@ void ms_stop(ms_engine *e, uint32_t now) {
 
 void ms_stop_failsafe(ms_engine *e, uint32_t now) {
   uint8_t f[28]; int i;
-  (void)now; /* ungated: no witness, pacing or session check */
+  (void)now; /* ungated: no pacing or session check */
   if (e->d542_active) { xfer(e, MS_BDC, f, ms_frame_d542_high(10, f)); e->d542_active = 0; }
   /* 0x40: ReturnControl every BDC output, held or not. */
   for (i = 0; i < MS_OUT_COUNT; i++) handback_one(e, ms_bdc_outputs[i]);

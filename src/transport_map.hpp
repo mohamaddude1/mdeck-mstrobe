@@ -1,25 +1,22 @@
 // SPDX-License-Identifier: MPL-2.0
 /* Diag::Status + raw answer -> engine transport result. Pure mapping,
- * host-tested (tests/test_witness.cpp). Status values mirror
+ * host-tested (tests/test_transport.cpp). Status values mirror
  * nbt::app::Diag::Status: 0 ok, 1 timeout, 2 refused, 3 no-route,
  * 4 not-parked, 5 busy, 6 malformed, 7 no-channel, 8 cancelled.
  * Engine: 0 positive, >0 NRC, -1 timeout.
- *   kOk + 7F answer      -> that NRC (ECU answered; Manager forwarded,
- *                           so stand-still was proven at send time)
+ *   kOk + 7F answer      -> that NRC (ECU answered)
  *   kOk positive         -> 0, forwarded
- *   kTimeout / kNoRoute  -> -1 (no stand-still proof either way)
- *   kNotParked           -> NRC 0x22 + not_parked flag (witness dies)
+ *   kTimeout / kNoRoute  -> -1
+ *   kNotParked           -> NRC 0x22 + not_parked flag. With the
+ *     signed read+control+drive policy this should not occur; if
+ *     the drive grant was not approved at install it is logged,
+ *     but the app never vetoes a start or auto-STOPs on it - there
+ *     is no app moving-car gate (v0.4.1).
  *   kBusy                -> NRC 0x21 (engine hand-back retry logic)
- * Probe veto (start gate): only refused/malformed/no-channel veto
- * fresh Park+0 (policy/channel itself says no; outputs and STOP
- * hand-back could not be sent either). Timeout/no-route/busy do
- * not veto: nothing lit, and every real control frame still faces
- * the Manager's parked enforcement. kNotParked vetoes via the
- * witness (manager_not_parked), not here.
  *   refused/malformed/   -> NRC 0x22
  *   no-channel/cancelled
  * Session (10 03/10 01) and keepalive (3E 00) DO reach here and are
- * forwarded: bridge policy read+control allows them parked, and the
+ * forwarded: bridge policy read+control+drive allows them, and the
  * Manager host does not promise its own tester-present. */
 #ifndef MDECK_MSTROBE_TRANSPORT_MAP_HPP
 #define MDECK_MSTROBE_TRANSPORT_MAP_HPP
@@ -31,8 +28,8 @@ namespace mstrobe {
 
 struct TransportResult {
   int rc;
-  bool forwarded;   // Manager sent it: stand-still proven at that moment
-  bool not_parked;  // Manager refused: not known to stand still
+  bool forwarded;   // Manager sent it to the ECU
+  bool not_parked;  // Manager refused as not-parked (logged only)
 };
 
 inline TransportResult map_status(int diag_status, const uint8_t* resp,
@@ -78,10 +75,6 @@ inline const char* diag_status_name(int diag_status) {
   }
 }
 
-/* Start-probe result that must veto even fresh Park+0. */
-inline bool probe_vetoes(int diag_status) {
-  return diag_status == 2 || diag_status == 6 || diag_status == 7;
-}
 
 }  // namespace mstrobe
 }  // namespace mdeck

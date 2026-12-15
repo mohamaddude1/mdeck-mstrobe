@@ -19,10 +19,8 @@ static void expect(const char *want){
   if (strcmp(logbuf,want)){printf("FAIL\n--- got ---\n%s--- want ---\n%s",logbuf,want);assert(0);}
 }
 static ms_engine eng(int signed_){
-  ms_engine e; ms_witness w={0,1,1,1000,1};
-  ms_init(&e,mock,NULL,signed_); ms_set_witness(&e,w); return e;
+  ms_engine e; ms_init(&e,mock,NULL,signed_); return e;
 }
-static void wit(ms_engine*e,uint32_t now){ms_witness w={0,1,1,now,1};ms_set_witness(e,w);}
 
 int main(void){
   uint8_t f[28]; char hex[128]; size_t i,n;
@@ -38,31 +36,30 @@ int main(void){
   for(i=0;i<n;i++) snprintf(hex+i*2,3,"%02X",f[i]);
   assert(!strcmp(hex,"31013000326432003200326432003200320032003200326432003200")); /* CH1,4,10=100 */
 
-  /* 2 gates: moving / not park / stale / unsigned -> zero frames */
-  { ms_engine e=eng(1); ms_witness w={50,1,1,1000,1}; ms_set_witness(&e,w); reset();
-    assert(ms_start(&e,MS_PAT_WIGWAG,1000)==MS_GATE_MOVING); expect(""); }
-  { ms_engine e=eng(1); ms_witness w={0,0,1,1000,1}; ms_set_witness(&e,w); reset();
-    assert(ms_start(&e,MS_PAT_POLICE,1000)==MS_GATE_NOT_PARK); expect(""); }
-  { ms_engine e=eng(1); reset();
-    assert(ms_start(&e,MS_PAT_COVERT,1000+2001)==MS_GATE_STALE_WITNESS); expect(""); }
+  /* 2 no moving-car gate (v0.4.1): no witness/speed/Park input
+   * exists; a signed engine starts at any time and keeps running
+   * across long ticks. Only an unsigned diag channel refuses. */
   { ms_engine e=eng(0); reset();
     assert(ms_start(&e,MS_PAT_WIGWAG,1000)==MS_GATE_UNSIGNED_POLICY); expect(""); }
-  /* 2b manual OFF while manual runs is ungated (safe direction);
-   * manual ON gate-lost still sends zero frames. */
   { ms_engine e=eng(1); reset();
-    assert(ms_manual_toggle(&e,MS_GRP_FL,1,1000)==MS_GATE_OK);
-    { ms_witness w={30,0,0,1100,1}; ms_set_witness(&e,w); } reset();
-    assert(ms_manual_toggle(&e,MS_GRP_FR,1,1100)==MS_GATE_MOVING);
-    expect("");
-    assert(ms_manual_toggle(&e,MS_GRP_FL,0,1100)==MS_GATE_OK);
-    expect("40:2F4501000D\n40:2F45010010\n"); assert(e.manual_mask==0);
-    ms_stop(&e,1200); }
+    assert(ms_gate_check(&e)==MS_GATE_OK);
+    assert(ms_start(&e,MS_PAT_WIGWAG,999999)==MS_GATE_OK);
+    assert(e.running==MS_PAT_WIGWAG); assert(logbuf[0]);
+    ms_tick(&e,1000249); assert(e.running==MS_PAT_WIGWAG);
+    ms_stop(&e,1000300); assert(e.running==MS_PAT_NONE); }
+  /* 2b manual ON/OFF both work with no gate input at all. */
+  { ms_engine e=eng(1); reset();
+    assert(ms_manual_toggle(&e,MS_GRP_FL,1,500000)==MS_GATE_OK);
+    assert(ms_manual_toggle(&e,MS_GRP_FR,1,500100)==MS_GATE_OK);
+    assert(ms_manual_toggle(&e,MS_GRP_FL,0,500200)==MS_GATE_OK);
+    assert(!(e.manual_mask&MS_MASK_FL)); assert(e.manual_mask&MS_MASK_FR);
+    ms_stop(&e,500300); }
 
   /* 3 wigwag exact sequence, FLM pacing 250 */
   { ms_engine e=eng(1); reset();
     assert(ms_start(&e,MS_PAT_WIGWAG,1000)==MS_GATE_OK);
-    wit(&e,1250); ms_tick(&e,1250);
-    wit(&e,1500); ms_stop(&e,1500);
+    ms_tick(&e,1250);
+    ms_stop(&e,1500);
     expect(
      "40:1003\n" "40:2F4501030D01\n" "40:2F4501031001\n" "40:2F4501032001\n"
      "43:1003\n" "43:31013000320032003200320032643200326432003200320032003200\n"
@@ -79,7 +76,7 @@ int main(void){
 
   /* 4 police: D542 ticks=12, all indicators, end ticks=1 */
   { ms_engine e=eng(1); reset(); ms_start(&e,MS_PAT_POLICE,1000);
-    wit(&e,1120); ms_tick(&e,1120);
+    ms_tick(&e,1120);
     expect(
      "40:1003\n"
      "40:2F4501030D01\n" "40:2F4501030E01\n" "40:2F4501031001\n"
@@ -98,19 +95,22 @@ int main(void){
   /* 6 manual steady: held, no blink frames over 5 s (keepalive only) */
   { ms_engine e=eng(1); reset();
     assert(ms_manual_toggle(&e,MS_GRP_FL,1,1000)==MS_GATE_OK);
-    reset(); wit(&e,3000); ms_tick(&e,3000); wit(&e,6000); ms_tick(&e,6000);
+    reset(); ms_tick(&e,3000); ms_tick(&e,6000);
     assert(!strstr(logbuf,"2F45")); assert(strstr(logbuf,"40:3E00")); assert(!strstr(logbuf,"3E80"));
-    reset(); wit(&e,6100); ms_manual_toggle(&e,MS_GRP_FL,0,6100);
+    reset(); ms_manual_toggle(&e,MS_GRP_FL,0,6100);
     expect("40:2F4501000D\n40:2F45010010\n");
     /* manual high = FLM both sides 100% */
-    reset(); wit(&e,6200); ms_manual_toggle(&e,MS_GRP_HIGH,1,6200);
+    reset(); ms_manual_toggle(&e,MS_GRP_HIGH,1,6200);
     assert(strstr(logbuf,"43:1003")); assert(strstr(logbuf,"44:1003"));
     assert(strstr(logbuf,"3264")); ms_stop(&e,6300); }
 
-  /* 7 movement mid-run auto-STOP hands back; STOP works gate-lost */
-  { ms_engine e=eng(1); ms_start(&e,MS_PAT_WIGWAG,1000); reset();
-    { ms_witness w={30,0,0,1100,1}; ms_set_witness(&e,w); }
-    ms_tick(&e,1100);
+  /* 7 no movement auto-STOP: ticking far past start (car may be
+   * moving - the engine has no movement input) keeps running;
+   * STOP then hands everything back. */
+  { ms_engine e=eng(1); ms_start(&e,MS_PAT_WIGWAG,1000);
+    ms_tick(&e,1250); assert(e.running==MS_PAT_WIGWAG);
+    ms_tick(&e,60000); assert(e.running==MS_PAT_WIGWAG);
+    reset(); ms_stop(&e,60100);
     assert(e.running==MS_PAT_NONE); assert(e.held_mask==0);
     assert(strstr(logbuf,"40:2F4501000D")); assert(strstr(logbuf,"43:31023000")); assert(strstr(logbuf,"43:1001"));
     assert(strstr(logbuf,"40:1001")); assert(e.session_mask==0); }
@@ -128,10 +128,10 @@ int main(void){
            "40:2F45010021\n40:1001\n"); }
 
   /* 9 FLM pacing deferral: off at +100 sent at +250, coalesced */
-  { ms_engine e=eng(1); wit(&e,1000); ms_manual_toggle(&e,MS_GRP_HIGH,1,1000);
-    reset(); wit(&e,1100); ms_manual_toggle(&e,MS_GRP_HIGH,0,1100);
-    expect(""); wit(&e,1249); ms_tick(&e,1249); expect("");
-    wit(&e,1250); ms_tick(&e,1250);
+  { ms_engine e=eng(1); ms_manual_toggle(&e,MS_GRP_HIGH,1,1000);
+    reset(); ms_manual_toggle(&e,MS_GRP_HIGH,0,1100);
+    expect(""); ms_tick(&e,1249); expect("");
+    ms_tick(&e,1250);
     assert(strstr(logbuf,"43:310130003200")); assert(strstr(logbuf,"44:310130003200"));
     ms_stop(&e,1300); }
 
@@ -146,33 +146,33 @@ int main(void){
   /* 11 flash rate: wigwag step 500 ms, headlights 60% in FLM frame */
   { ms_engine e=eng(1); ms_settings s=ms_settings_default();
     s.flash_ms=500; s.headlight_pct=60;
-    wit(&e,1000); ms_set_settings(&e,s,1000); reset();
+    ms_set_settings(&e,s,1000); reset();
     assert(ms_start(&e,MS_PAT_WIGWAG,1000)==MS_GATE_OK);
     assert(strstr(logbuf,"43:310130003200320032003200323C"));
-    reset(); wit(&e,1250); ms_tick(&e,1250); expect(""); /* not yet */
-    wit(&e,1500); ms_tick(&e,1500);
+    reset(); ms_tick(&e,1250); expect(""); /* not yet */
+    ms_tick(&e,1500);
     assert(strstr(logbuf,"40:2F4501030E01")); /* right side at +500 */
     ms_stop(&e,1600); }
 
   /* 12 police scales: flash 500 -> on-step 240 ms, D542 ticks=24 */
   { ms_engine e=eng(1); ms_settings s=ms_settings_default();
-    s.flash_ms=500; wit(&e,1000); ms_set_settings(&e,s,1000); reset();
+    s.flash_ms=500; ms_set_settings(&e,s,1000); reset();
     ms_start(&e,MS_PAT_POLICE,1000);
     assert(strstr(logbuf,"40:2ED54200050018")); /* 24 ticks */
-    reset(); wit(&e,1120); ms_tick(&e,1120); expect("");
-    wit(&e,1240); ms_tick(&e,1240);
+    reset(); ms_tick(&e,1120); expect("");
+    ms_tick(&e,1240);
     assert(strstr(logbuf,"40:2ED54200050001")); /* ended at +240 */
     ms_stop(&e,1300); }
 
   /* 13 manual steady off: selection blinks, STOP hands back all */
   { ms_engine e=eng(1); ms_settings s=ms_settings_default();
-    s.manual_steady=0; wit(&e,1000); ms_set_settings(&e,s,1000);
+    s.manual_steady=0; ms_set_settings(&e,s,1000);
     assert(ms_manual_toggle(&e,MS_GRP_FL,1,1000)==MS_GATE_OK);
     assert(e.held_mask==MS_MASK_FL);
-    reset(); wit(&e,1250); ms_tick(&e,1250); /* off phase: handed back */
+    reset(); ms_tick(&e,1250); /* off phase: handed back */
     expect("40:2F4501000D\n40:2F45010010\n");
     assert(e.held_mask==0);
-    reset(); wit(&e,1500); ms_tick(&e,1500); /* on phase again */
+    reset(); ms_tick(&e,1500); /* on phase again */
     expect("40:2F4501030D01\n40:2F4501031001\n");
     reset(); ms_stop(&e,1600);
     assert(strstr(logbuf,"40:2F4501000D")); assert(e.held_mask==0);
@@ -181,27 +181,26 @@ int main(void){
   /* 14 live headlight %: manual high re-sent at 60%, pacing kept */
   { ms_engine e=eng(1); ms_settings s=ms_settings_default();
     assert(ms_manual_toggle(&e,MS_GRP_HIGH,1,1000)==MS_GATE_OK);
-    s.headlight_pct=60; reset(); wit(&e,2000);
-    ms_set_settings(&e,s,2000);
+    s.headlight_pct=60; reset(); ms_set_settings(&e,s,2000);
     assert(strstr(logbuf,"43:310130003200320032003200323C"));
     assert(strstr(logbuf,"44:310130003200320032003200323C"));
     /* steady back on after blink-off re-lights the selection */
-    s.manual_steady=0; wit(&e,3000); ms_set_settings(&e,s,3000);
+    s.manual_steady=0; ms_set_settings(&e,s,3000);
     ms_manual_toggle(&e,MS_GRP_RL,1,3000);
-    wit(&e,3250); ms_tick(&e,3250); assert(!(e.held_mask&MS_MASK_RL));
-    s.manual_steady=1; reset(); wit(&e,3300);
-    ms_set_settings(&e,s,3300);
+    ms_tick(&e,3250); assert(!(e.held_mask&MS_MASK_RL));
+    s.manual_steady=1; reset(); ms_set_settings(&e,s,3300);
     assert(e.held_mask&MS_MASK_RL);
     ms_stop(&e,3400); }
 
-  /* 15 settings never start outputs / never bypass the gate */
+  /* 15 settings never start outputs; live settings while running
+   * keep the pattern running (no gate to lose). */
   { ms_engine e=eng(1); ms_settings s=ms_settings_default();
     s.headlight_pct=50; reset(); ms_set_settings(&e,s,1000); expect("");
-    ms_start(&e,MS_PAT_WIGWAG,1000); reset();
-    { ms_witness w={30,0,0,1100,1}; ms_set_witness(&e,w); }
-    ms_set_settings(&e,s,1100); expect(""); /* gate lost: store only */
-    ms_tick(&e,1100); /* auto-STOP hands back */
-    assert(e.running==MS_PAT_NONE); assert(e.held_mask==0); }
+    ms_start(&e,MS_PAT_WIGWAG,1000);
+    ms_set_settings(&e,s,1100);
+    ms_tick(&e,1250);
+    assert(e.running==MS_PAT_WIGWAG);
+    ms_stop(&e,1300); assert(e.held_mask==0); }
 
   /* 16 STOP desync cover: held_mask/flm_started lost (reply lost on
    * the start frame) still hands everything back; STOP before any
@@ -222,7 +221,7 @@ int main(void){
     assert(e.session_mask==0); }
 
   /* 17 fail-safe STOP: ungated hand-back to 40/43/44 even with
-   * session/held state lost and gate lost (pause/exit/timeout). */
+   * session/held state lost and unsigned (pause/exit/timeout). */
   { ms_engine e=eng(1); reset(); ms_stop_failsafe(&e,1000);
     assert(strstr(logbuf,"40:2F4501000D"));
     assert(strstr(logbuf,"40:2F45010021"));
@@ -231,7 +230,6 @@ int main(void){
     assert(strstr(logbuf,"40:1001"));
     assert(e.running==MS_PAT_NONE && e.session_mask==0 && e.held_mask==0); }
   { ms_engine e=eng(0); /* unsigned policy: STOP still attempts */
-    { ms_witness w={30,0,0,1000,1}; ms_set_witness(&e,w); }
     reset(); ms_stop_failsafe(&e,1000);
     assert(strstr(logbuf,"40:2F4501000D"));
     assert(strstr(logbuf,"43:31023000")); }

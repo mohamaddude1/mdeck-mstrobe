@@ -35,15 +35,6 @@ inline int mock_transport(void* ctx, uint8_t target, const uint8_t* uds,
   return 0;
 }
 
-inline void mock_parked_witness(ms_engine* e, uint32_t now_ms) {
-  ms_witness w;
-  w.speed_kmh_x10 = 0;
-  w.gear_park = 1;
-  w.brake_on = 1;
-  w.at_ms = now_ms;
-  w.valid = 1;
-  ms_set_witness(e, w);
-}
 
 }  // namespace mstrobe
 }  // namespace mdeck

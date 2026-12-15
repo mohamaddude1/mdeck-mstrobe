@@ -1,5 +1,31 @@
 # MDeck MStrobe native - preflight
 
+## v0.4.1 - moving-car gates removed (current)
+
+**Warning - no moving-car gate (v0.4.1).** Patterns and manual
+toggles can start and continue **while the car is moving**. There is
+no speed/Park/witness check, no auto-STOP on movement and no
+park-warning UI. Flashing exterior-light patterns may be illegal
+on public roads and can distract the driver and others.
+**Legality and distraction are entirely the user's
+responsibility.** Use only where legal; if in doubt, do not
+install or do not run it. STOP, exit, pause and the UI watchdog
+still hand every output back, ungated, exactly as before.
+
+Signed policy is now `40:read+control+drive,43:read+control+drive,44:read+control+drive`
+(3 rules / 65 chars): `drive` lifts the Manager standing-still
+gate. The app witness/speed/Park gate, car-data cap,
+`--bridge-cds driving.speedActual,driving.gear` declaration,
+start probe and movement auto-STOP are all deleted. STOP, exit,
+pause/stopping and the UI watchdog hand-back are unchanged and
+ungated. Not car-proven: installing may require re-approving
+the added drive permission in the Manager; if not approved,
+control while moving may be refused `kNotParked` (logged only).
+Verify in order: install + approve drive, one manual toggle,
+STOP hand-back per output, exit/pause hand-back, then patterns.
+Everything below about parked gates/witness/probe is historical
+(v0.4.0 and earlier) and superseded.
+
 Status: **native car proof pending.** Host tests, simulator renders
 (mock car) and the QNX ARM build pass; nothing in this app has yet
 been proven end-to-end in a car through the signed diagnostic bridge.
