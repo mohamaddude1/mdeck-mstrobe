@@ -89,9 +89,9 @@ for dirpath, _dirs, files in os.walk(APP):
         assert not fn.endswith(".nbtapp"), fn
 
 mk = open(os.path.join(APP, "Makefile")).read()
-assert "VERSION ?= 0.3.8" in mk
+assert "VERSION ?= 0.3.9" in mk
 print("mstrobe policy/package.args exact: bridge 1.20, touch "
       "optional, 40:read+control,43:read+control,44:read+control "
       "(3 rules/47 chars, no drive), cds speedActual+gear, "
-      "status+live-settings --setting x4, version 0.3.8, icon, "
+      "status+live-settings --setting x4, version 0.3.9, icon, "
       "no dev-HMAC artefacts")

@@ -1,4 +1,4 @@
-# MDeck MStrobe v0.3.8 (native SDK)
+# MDeck MStrobe v0.3.9 (native SDK)
 
 Exterior light patterns (wigwag, police, covert, manual) for the
 reference car, a 2019 BMW F90 M5 pre-LCI (NBTevo_W20204I, 1440x540),
@@ -229,6 +229,19 @@ reclaim is the backstop — verify hand-back on the first car test
 before any pattern. Health check (`NBT_LAUNCH=check`) exits 0 with
 no window and no diag. The car build never fakes diag or witness
 (mock only in the sim renderer).
+
+## Single- / twin-DME compatibility
+
+MStrobe has **no DME dependency and no DME setting** - deliberately.
+It never talks to an engine ECU (no 0x12/0x13 diag targets, no
+twin-bank or powertrain logic): lighting is BDC (0x40) held outputs
+plus FLM01 headlamp modules (0x43/0x44), and the parked gate reads
+only iDrive car data (`driving.speedActual`, `driving.gear`). So it
+behaves identically on single-DME and twin-DME cars; what decides
+whether it works on a given car is the BDC/FLM01 hardware and
+channel/output map (captured on the reference F90, may differ
+elsewhere - see the warning above), not the engine or DME count.
+There is nothing to configure for engine type.
 
 ## Build / test / simulator
 
