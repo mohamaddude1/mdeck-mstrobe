@@ -121,6 +121,16 @@ int main(int argc, char** argv) {
            "Stopped - outputs handed back");
   rc |= render(dir, "08-home-toast", stopped, 4);
 
+  AppState blocked = ready_state(&mock, now);
+  snprintf(blocked.gate_reason, sizeof(blocked.gate_reason),
+           "gear-not-park gear=1 speed=0 probe=timeout");
+  snprintf(blocked.toast, sizeof(blocked.toast),
+           "Can't start: gear-not-park gear=1 speed=0 probe=timeout");
+  rc |= render(dir, "10-home-blocked", blocked, 0);
+  AppState blocked_man = blocked;
+  blocked_man.screen = kManual;
+  rc |= render(dir, "11-manual-blocked", blocked_man, 0);
+
   AppState dead;
   dead.init();
   dead.diag_available = false;

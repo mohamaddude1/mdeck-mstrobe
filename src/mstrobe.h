@@ -141,7 +141,8 @@ ms_gate ms_gate_check(const ms_engine *e, uint32_t now_ms);
 ms_gate ms_start(ms_engine *e, ms_pattern p, uint32_t now_ms);
 /* Advance pattern, pacing deferrals, keepalive; auto-STOP if gate is lost. */
 void ms_tick(ms_engine *e, uint32_t now_ms);
-/* Manual steady toggle; gate-checked. Returns gate result. */
+/* Manual steady toggle; gate-checked for ON / starting manual.
+ * OFF while manual runs is ungated (safe direction, like STOP). */
 ms_gate ms_manual_toggle(ms_engine *e, ms_group g, int on, uint32_t now_ms);
 /* STOP: always allowed, even with gate lost / unsigned. Ends D542, hands
  * back all six BDC outputs per-output whenever the BDC session was

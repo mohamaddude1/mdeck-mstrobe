@@ -10,6 +10,12 @@
  *   kTimeout / kNoRoute  -> -1 (no stand-still proof either way)
  *   kNotParked           -> NRC 0x22 + not_parked flag (witness dies)
  *   kBusy                -> NRC 0x21 (engine hand-back retry logic)
+ * Probe veto (start gate): only refused/malformed/no-channel veto
+ * fresh Park+0 (policy/channel itself says no; outputs and STOP
+ * hand-back could not be sent either). Timeout/no-route/busy do
+ * not veto: nothing lit, and every real control frame still faces
+ * the Manager's parked enforcement. kNotParked vetoes via the
+ * witness (manager_not_parked), not here.
  *   refused/malformed/   -> NRC 0x22
  *   no-channel/cancelled
  * Session (10 03/10 01) and keepalive (3E 00) DO reach here and are
@@ -54,6 +60,27 @@ inline TransportResult map_status(int diag_status, const uint8_t* resp,
       break;
   }
   return r;
+}
+
+
+inline const char* diag_status_name(int diag_status) {
+  switch (diag_status) {
+    case 0: return "ok";
+    case 1: return "timeout";
+    case 2: return "refused";
+    case 3: return "no-route";
+    case 4: return "not-parked";
+    case 5: return "busy";
+    case 6: return "malformed";
+    case 7: return "no-channel";
+    case 8: return "cancelled";
+    default: return "?";
+  }
+}
+
+/* Start-probe result that must veto even fresh Park+0. */
+inline bool probe_vetoes(int diag_status) {
+  return diag_status == 2 || diag_status == 6 || diag_status == 7;
 }
 
 }  // namespace mstrobe

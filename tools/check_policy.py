@@ -38,15 +38,15 @@ for flag in ("--app", "--compat", "--bridge", "--bridge-uses",
     assert flag in a, flag
 assert a["--app"] == ["mdeck-mstrobe"]
 assert a["--compat"] == ["nbt_6.5_armv7"]
-# Bridge 1.20 unified. touch stays optional (no-touch car still
-# starts); status + live-settings optional mirrors of OPTIONS.
+# Bridge 1.20 unified. diag + car-data REQUIRED (v0.4.0 car fix:
+# optional degraded to Ready-but-blocked; Manager host publishes
+# the speed name its parked check reads only when granted).
+# touch optional; status + live-settings optional.
 assert a["--bridge"] == ["1.20"]
 uses = a["--bridge-uses"][0].split(",")
-assert "show" in uses and "controller" in uses, uses
-assert "touch" not in uses, uses
+assert uses == ["show", "controller", "diag", "car-data"], uses
 optional = a["--bridge-optional"][0].split(",")
-for cap in ("diag", "touch", "car-data", "status", "live-settings"):
-    assert cap in optional, optional
+assert optional == ["touch", "status", "live-settings"], optional
 assert "runner" not in optional
 # --setting mirrors OPTIONS keys; Manager GUI/packager: <=12
 # settings, <=6 choices each, default must be a choice.
@@ -78,7 +78,6 @@ with open(icon, "rb") as f:
     assert (w, h, depth, colour, interlace) == (256, 256, 8, 6, 0), \
         (w, h, depth, colour, interlace)
 
-
 for gone in ("policy.json", "app.json", "dist", "ui",
              os.path.join("tools", "package.py"), ".dev-policy-key"):
     assert not os.path.exists(os.path.join(APP, gone)), gone
@@ -89,9 +88,9 @@ for dirpath, _dirs, files in os.walk(APP):
         assert not fn.endswith(".nbtapp"), fn
 
 mk = open(os.path.join(APP, "Makefile")).read()
-assert "VERSION ?= 0.3.9" in mk
-print("mstrobe policy/package.args exact: bridge 1.20, touch "
-      "optional, 40:read+control,43:read+control,44:read+control "
+assert "VERSION ?= 0.4.0" in mk
+print("mstrobe policy/package.args exact: bridge 1.20, diag+"
+      "car-data required, touch optional, 40:read+control,43:read+control,44:read+control "
       "(3 rules/47 chars, no drive), cds speedActual+gear, "
-      "status+live-settings --setting x4, version 0.3.9, icon, "
+      "status+live-settings --setting x4, version 0.4.0, icon, "
       "no dev-HMAC artefacts")

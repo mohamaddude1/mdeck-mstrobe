@@ -12,10 +12,12 @@
  * every exit route). Toasts go in the canvas model's reserved
  * banner (hero card / status band), never the SDK page toast,
  * which overlays the STOP bar. Running shows an ACTIVE warning
- * plus the auto-stop lockout line; raw gear/speed are not shown
- * (witness values are gate sentinels, not readings) and there is
- * no park-warning banner and no start-confirm dialog;
- * the internal safety gate and STOP hand-back are unchanged. */
+ * plus the auto-stop lockout line. Not running, the hero shows
+ * Ready only when the gate really passes; otherwise "Can't
+ * start" plus the exact factual gate reason (raw gear/speed +
+ * probe status, src/witness.hpp) - no park-warning banner and
+ * no start-confirm dialog; STOP hand-back is
+ * unchanged. */
 #ifndef MDECK_MSTROBE_PAGES_HPP
 #define MDECK_MSTROBE_PAGES_HPP
 #include <stdio.h>
@@ -41,6 +43,7 @@ struct AppState {
   int options_return;  // screen Options was opened from
   bool diag_available;
   char toast[96];
+  char gate_reason[128];  // "" = gate passes; else exact reason line
   void init() {
     memset(&engine, 0, sizeof(engine));
     gate = MS_GATE_NO_WITNESS;
@@ -49,6 +52,7 @@ struct AppState {
     options_return = kHome;
     diag_available = false;
     toast[0] = 0;
+    gate_reason[0] = 0;
   }
 };
 
@@ -140,6 +144,9 @@ struct View {
     } else if (running) {
       snprintf(model.pill, sizeof(model.pill), "ACTIVE");
       model.pill_tone = cards::kWarn;
+    } else if (s.gate_reason[0]) {
+      snprintf(model.pill, sizeof(model.pill), "Can't start");
+      model.pill_tone = cards::kBad;
     } else {
       snprintf(model.pill, sizeof(model.pill), "Ready");
       model.pill_tone = cards::kGood;
@@ -191,17 +198,22 @@ struct View {
     } else if (s.screen == kManual) {
       p.title = "MDECK  MANUAL";
       snprintf(status, sizeof(status), "%s",
-               running ? "Manual on" : "Ready");
+               running ? "Manual on"
+                       : (s.gate_reason[0] ? "Can't start" : "Ready"));
       p.status = status;
       model.layout = cards::kLayoutManual;
       band_pill(s, running);
-      snprintf(model.headline, sizeof(model.headline),
-               "%s. Headlights %u%%.%s",
-               set.manual_steady ? "Steady toggles, never blink"
-                                 : "Toggles blink at the flash rate",
-               (unsigned)set.headlight_pct,
-               running ? " Auto-stops if the car moves."
-                       : " OPTION for settings.");
+      if (!running && s.gate_reason[0])
+        snprintf(model.headline, sizeof(model.headline), "%s",
+                 s.gate_reason);
+      else
+        snprintf(model.headline, sizeof(model.headline),
+                 "%s. Headlights %u%%.%s",
+                 set.manual_steady ? "Steady toggles, never blink"
+                                   : "Toggles blink at the flash rate",
+                 (unsigned)set.headlight_pct,
+                 running ? " Auto-stops if the car moves."
+                         : " OPTION for settings.");
       static const char* names[5] = {"Front left", "Front right",
                                      "Rear left", "Rear right",
                                      "High beam"};
@@ -227,7 +239,8 @@ struct View {
     } else {
       p.title = "MDECK  MSTROBE";
       snprintf(status, sizeof(status), "%s",
-               running ? pattern_name(e.running) : "Ready");
+               running ? pattern_name(e.running)
+                       : (s.gate_reason[0] ? "Can't start" : "Ready"));
       p.status = status;
       model.layout = cards::kLayoutModes;
       if (!s.diag_available) {
@@ -249,6 +262,13 @@ struct View {
         // witness loss/movement); no raw gear/speed, no park text.
         snprintf(model.sub, sizeof(model.sub),
                  "Lights are on. Auto-stops if the car moves.");
+      } else if (s.gate_reason[0]) {
+        snprintf(model.pill, sizeof(model.pill), "Can't start");
+        model.pill_tone = cards::kBad;
+        model.hero_icon = cards::kIconAlert;
+        model.hero_icon_tone = cards::kBad;
+        snprintf(model.headline, sizeof(model.headline), "Can't start");
+        snprintf(model.sub, sizeof(model.sub), "%s", s.gate_reason);
       } else {
         snprintf(model.pill, sizeof(model.pill), "Ready");
         model.pill_tone = cards::kGood;

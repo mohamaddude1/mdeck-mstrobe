@@ -47,6 +47,16 @@ int main(void){
     assert(ms_start(&e,MS_PAT_COVERT,1000+2001)==MS_GATE_STALE_WITNESS); expect(""); }
   { ms_engine e=eng(0); reset();
     assert(ms_start(&e,MS_PAT_WIGWAG,1000)==MS_GATE_UNSIGNED_POLICY); expect(""); }
+  /* 2b manual OFF while manual runs is ungated (safe direction);
+   * manual ON gate-lost still sends zero frames. */
+  { ms_engine e=eng(1); reset();
+    assert(ms_manual_toggle(&e,MS_GRP_FL,1,1000)==MS_GATE_OK);
+    { ms_witness w={30,0,0,1100,1}; ms_set_witness(&e,w); } reset();
+    assert(ms_manual_toggle(&e,MS_GRP_FR,1,1100)==MS_GATE_MOVING);
+    expect("");
+    assert(ms_manual_toggle(&e,MS_GRP_FL,0,1100)==MS_GATE_OK);
+    expect("40:2F4501000D\n40:2F45010010\n"); assert(e.manual_mask==0);
+    ms_stop(&e,1200); }
 
   /* 3 wigwag exact sequence, FLM pacing 250 */
   { ms_engine e=eng(1); reset();

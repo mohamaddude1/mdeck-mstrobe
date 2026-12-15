@@ -1,4 +1,4 @@
-# MDeck MStrobe v0.3.9 (native SDK)
+# MDeck MStrobe v0.4.0 (native SDK)
 
 Exterior light patterns (wigwag, police, covert, manual) for the
 reference car, a 2019 BMW F90 M5 pre-LCI (NBTevo_W20204I, 1440x540),
@@ -42,15 +42,21 @@ the design is fail-closed at every layer:
   it is fixed in `release/package.args` and asserted by
   `tools/check_policy.py` in `make test`.
 - **Fresh speed-0 + Park gate before any output.** Starting a pattern
-  additionally requires all three witness sources fresh (<=2 s):
-  Manager stand-still verdict (probed with a harmless hand-back frame
-  that lights nothing), iDrive `driving.speedActual` exactly 0
-  (missing/stale/sentinel/>0 all fail closed), and `driving.gear` in
-  Park (numeric 3 on the reference F90, or explicit Park text). A
-  blocked start sends **zero output frames** - only the hand-back
-  probe may have been sent. There is deliberately no park-warning
-  banner in the UI; a blocked start toasts "Can't start right now"
-  and logs the reason. This README warning is the user-facing notice.
+  requires fresh (<=2 s) iDrive `driving.speedActual` exactly 0
+  (missing/stale/sentinel/>0 all fail closed) and `driving.gear` in
+  Park (numeric 3 on the reference F90, or explicit Park text), plus
+  the Manager's own parked enforcement on every control frame
+  (control without `drive` is refused `kNotParked` unless the
+  Manager reads speed 0). A harmless hand-back probe still runs
+  before start, but a probe timeout/no-route/busy no longer vetoes
+  fresh Park + 0 (the v0.3.9 car bug: Ready on screen, every start
+  blocked in Park at speed 0); an explicit `kNotParked` verdict and
+  probe refused/malformed/no-channel still veto. A blocked start
+  sends **zero output frames** - only the hand-back probe may have
+  been sent - and shows the exact gate reason (raw gear/speed +
+  probe status) on screen and in the log. There is deliberately no
+  park-warning banner in the UI; this README warning is the
+  user-facing notice.
 - **Auto-STOP on witness loss.** While running, the witness is
   re-probed every 1 s; movement, a `kNotParked` verdict, stale
   speed/gear, or a transport timeout stops the pattern and hands
@@ -74,6 +80,9 @@ the design is fail-closed at every layer:
 - **Manual means steady.** Manual toggles are steady on/off by
   default (blinking only if the user turns "Manual steady" off), and
   patterns never auto-start: opening the app lights nothing.
+  Turning a manual group **off** while manual is running is never
+  gate-blocked (the safe direction, like STOP); turning on, or
+  toggling when manual is not running, stays fully gated.
 
 **Native QNX program, not module/guest** - SDK Diag (`nbt::app::Diag`)
 is native-only; `init()` fails in modules/guests. UI is the SDK LVGL
@@ -128,9 +137,10 @@ Toasts ("Settings saved", "Diagnostics not available", ...) draw
 in reserved space — the hero card on home, the status band on
 Manual/Options — never over STOP/Back/Exit, and tiles never move
 when one appears. Running shows an **ACTIVE** warning plus
-"Auto-stops if the car moves" (the real gate lockout; raw
-gear/speed are gate sentinels, not readings, so they are not
-shown, and there is no park-warning text). BACK in Manual/Options goes back one
+"Auto-stops if the car moves". Not running, the hero shows Ready
+only when the gate really passes; otherwise "Can't start" plus the
+exact factual gate reason (raw gear/speed + probe status). There
+is no park-warning banner. BACK in Manual/Options goes back one
 screen (swipe right on touch is BACK too). Touch: tap or hold a
 tile to choose it, drag vertically to scroll focus; touch
 rectangles survive static-screen rebuilds (keyed to the drawn
@@ -165,14 +175,17 @@ geofence restrictions (legality is the user's responsibility).
 ## Signed policy
 
 `release/package.args` is complete (`--app mdeck-mstrobe/--compat
-nbt_6.5_armv7/--bridge 1.20/--bridge-uses show,controller/
---bridge-optional diag,touch,car-data,status,live-settings/
+nbt_6.5_armv7/--bridge 1.20/--bridge-uses show,controller,diag,car-data/
+--bridge-optional touch,status,live-settings/
 --bridge-diag 40:read+control,43:read+control,44:read+control/
 --bridge-cds driving.speedActual,driving.gear/--setting x4/
 --icon/--name MDeck MStrobe/--text`): 3 rules / 47
 chars (cap 12/160; read class exists for TesterPresent `3E 00`),
 **parked-only — no `drive` verb, keep it that way**. Bridge 1.20
-unified; `touch` stays optional, never in uses. Icon is own artwork (`tools/make_icon.py`).
+unified; `diag` + `car-data` are **required** caps (optional could
+silently degrade to Ready-but-blocked, and the Manager host only
+publishes the speed name its parked check reads when car-data is
+granted); `touch` stays optional, never in uses. Icon is own artwork (`tools/make_icon.py`).
 **No dev/HMAC signer**: the old `policy.json` / `app.json` / `.nbtapp`
 source-zip package is deleted; signing is the Manager packager +
 production key only, supplied by the signer at packaging time; no key is in this repo. `policy_signed` means
@@ -193,23 +206,29 @@ ECU/service/rc and shown, never hidden). Status mapping is pure and host-tested
 (`src/transport_map.hpp`): `7F` answer = that NRC, timeout/no-route =
 -1, busy = NRC 0x21 (hand-back retry), `kNotParked` kills the witness.
 
-Parked witness (`src/witness.hpp`, host-tested), all three sources
-required and fresh (≤2 s):
+Parked witness (`src/witness.hpp`, host-tested gate matrix),
+fail-closed and correctly accepting Park + 0:
 
-1. **Speed 0 / stand-still** — the Manager's parked enforcement:
-   control without `drive` is forwarded only when the car is known to
-   stand still. The worker probes with a harmless hand-back frame
-   (returns a not-held output to the car, lights nothing) before start
-   and every 1 s while running; any forwarded control frame refreshes
-   the verdict; `kNotParked` invalidates it at once.
-2. **Speed exactly 0** — iDrive car data `driving.speedActual`;
+1. **Gear Park fresh (≤2 s)** — iDrive car data `driving.gear`,
+   1=N, 2=R, 3=P (captured encoding, `kCdsGearParkNumeric`), explicit
+   `P`/`Park` also counts. Unknown/stale/not-Park blocks.
+2. **Speed exactly 0 fresh (≤2 s)** — `driving.speedActual`;
    known-zero only (missing/stale/sentinel 65535/>0 fail closed).
-   Internal gate only, no park/speed warning text in the UI.
-3. **Gear Park** — iDrive car data `driving.gear`; numeric encoding
-   captured on the reference car (1=N, 2=R, 3=P, `kCdsGearParkNumeric` in
-   `src/witness.hpp`). Raw value is logged on change for diagnosis
-   but not shown in the UI (no park-warning banner, by design); a blocked
-   start toasts only "Can't start right now", reason in the log.
+3. **Manager parked enforcement** — control without `drive` is
+   forwarded only when the Manager's own `driving.speedActual` read
+   is 0; otherwise every control/session frame is refused
+   `kNotParked`. An explicit `kNotParked` verdict vetoes start and
+   auto-STOPs a running pattern (expires after 2 s; each start
+   re-probes).
+
+The harmless hand-back probe still runs before start (1500 ms
+timeout, route/policy proof, gear/speed re-polled after it so a
+slow probe cannot stale Park + 0), but a probe timeout/no-route/
+busy no longer vetoes fresh Park + 0 — that was the v0.3.9 car
+bug. Probe refused/malformed/no-channel still vetoes. The exact
+gate reason (e.g. `gear-not-park gear=1 speed=0 probe=timeout`)
+is shown on the hero/manual band and in the log; there is no
+park-warning banner.
 
 Gate failure sends **zero output frames** (only the hand-back probe
 may have been sent). Witness loss/movement/timeout mid-run

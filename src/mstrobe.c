@@ -299,7 +299,11 @@ void ms_tick(ms_engine *e, uint32_t now) {
 ms_gate ms_manual_toggle(ms_engine *e, ms_group grp, int on, uint32_t now) {
   ms_gate g = ms_gate_check(e, now);
   e->last_gate = g;
-  if (g != MS_GATE_OK) return g;
+  /* Turning a manual group OFF while manual is running is the safe
+   * direction and is never gate-blocked (like STOP); turning ON,
+   * or toggling when manual is not running (which would start it),
+   * stays fully gated. */
+  if (g != MS_GATE_OK && (on || e->running != MS_PAT_MANUAL)) return g;
   if (e->running != MS_PAT_MANUAL) {
     g = ms_start(e, MS_PAT_MANUAL, now); if (g != MS_GATE_OK) return g;
   }

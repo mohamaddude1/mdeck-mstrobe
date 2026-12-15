@@ -1,7 +1,8 @@
-# MDeck MStrobe v0.3.9. Native QNX program: Diag is native-only (module/guest
-# Diag::init fails). Bridge 1.20, touch optional, policy
-# 40:read+control,43:read+control,44:read+control parked-only (no drive),
-# cds driving.speedActual+driving.gear, status+live-settings mirrors. Desktop simulator renderer = host build with mock car
+# MDeck MStrobe v0.4.0. Native QNX program: Diag is native-only (module/guest
+# Diag::init fails). Bridge 1.20, diag+car-data required caps, touch
+# optional, policy 40:read+control,43:read+control,44:read+control
+# parked-only (no drive), cds driving.speedActual+driving.gear,
+# status+live-settings mirrors. Desktop simulator renderer = host build with mock car
 # (sim only, never in the car binary).
 # Community layout: clone the NBTFoundry SDK as ../sdk (pinned in
 # release/sdk.ref) and unpack the NBT toolchain as ../nbt-toolchain,
@@ -21,7 +22,7 @@ export TMPDIR := $(abspath build)
 $(shell mkdir -p build screenshots)
 HOST_CXXFLAGS := -O2 -std=c++11 -Wall -Wextra -fno-exceptions -fno-rtti \
 	-Isrc $(NBT_SDK_INC) $(NBT_SDK_UI_INC)
-VERSION ?= 0.3.9
+VERSION ?= 0.4.0
 # SEQ has no default: the signing coordinator assigns a sequence
 # greater than the last signed build (0.3.7 was sequence 20012).
 SEQ ?=

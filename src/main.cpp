@@ -3,7 +3,9 @@
  * or guest Diag::init() fails, SDK docs/api.md). Signed policy
  * 40:read+control,43:read+control,44:read+control (bridge 1.20 unified, parked-only, no `drive`
  * verb), plus car-data driving.speedActual + driving.gear for
- * the internal speed==0 / Park gate. touch stays
+ * the internal speed==0 / Park gate. diag + car-data are
+ * required caps (optional silently degraded to Ready-but-blocked
+ * on the car, v0.3.9); touch stays
  * --bridge-optional (no-touch car must still start); status +
  * live-settings optional: tick() sends the status line and
  * reloads Manager/phone settings mirroring the OPTIONS keys
@@ -26,12 +28,17 @@
  * worker thread owns the engine, the diag channel and car-data, ticks
  * the pattern, refreshes the witness and publishes UI snapshots.
  *
- * Witness seam (src/witness.hpp): Manager stand-still verdict (a
- * harmless hand-back probe before start and every 1 s while running;
- * any forwarded control frame refreshes it; kNotParked kills it) AND
- * driving.speedActual known exactly 0 AND driving.gear Park
- * (1=N 2=R 3=P), each fresh <=2 s; raw values logged on change,
- * not shown - no park/speed warning in the UI by design. Gate
+ * Witness seam (src/witness.hpp): fresh driving.gear Park
+ * (1=N 2=R 3=P) AND fresh driving.speedActual known exactly 0
+ * (each <=2 s), plus the Manager's own parked enforcement on
+ * every control frame (control without `drive`: kNotParked
+ * unless speedActual reads 0). The harmless hand-back probe
+ * still runs before start, but a probe timeout/no-route/busy no
+ * longer vetoes fresh P+0 (v0.3.9 car bug: Ready, every start
+ * "Can't start right now", Shift showing P/0/LIVE); explicit
+ * kNotParked and probe refused/malformed/no-channel still veto.
+ * Exact gate reason (raw gear/speed + probe status) is shown as
+ * a short factual line and logged; no park-warning banner. Gate
  * failure sends zero output frames. STOP is never gated, on
  * every screen; pause/stopping, exit and timeouts (witness
  * stale, UI-loop watchdog >3 s) fail-safe STOP with ungated
@@ -76,8 +83,13 @@ struct DiagCtx {
   uint32_t manager_ok_at_ms;
   bool manager_ok_valid;
   bool manager_not_parked;
+  uint32_t manager_not_parked_at_ms;
+  int last_status;      // last Diag::Status, -1 = none yet
+  int last_via;         // last Diag::Via
+  unsigned timeout_ms;  // per-request ECU timeout (probe raises it)
   DiagCtx() : now_ms(0), manager_ok_at_ms(0), manager_ok_valid(false),
-              manager_not_parked(false) {}
+              manager_not_parked(false), manager_not_parked_at_ms(0),
+              last_status(-1), last_via(0), timeout_ms(500) {}
   bool init() { return diag.init(); }
 };
 
@@ -89,16 +101,22 @@ int diag_transport(void* ctx, uint8_t target, const uint8_t* uds,
   // read+control allows them parked; absorbing them would leave the
   // FLM session to time out unproven (preflight audit 2026-12-14).
   size_t size = 0;
-  const nbt::app::Diag::Status st =
-      d->diag.request(target, uds, len, resp, cap, &size, 500);
+  const nbt::app::Diag::Status st = d->diag.request(
+      target, uds, len, resp, cap, &size, d->timeout_ms);
   const TransportResult r = map_status((int)st, resp, size);
+  // Verdict timestamps are completion times: a slow probe must not
+  // look stale (or fresh) by its start time.
+  const uint32_t done_ms = (uint32_t)nbt::app::monotonic_ms();
+  d->last_status = (int)st;
+  d->last_via = (int)d->diag.last_via();
   if (r.forwarded) {
     d->manager_ok_valid = true;
-    d->manager_ok_at_ms = d->now_ms;
+    d->manager_ok_at_ms = done_ms;
     d->manager_not_parked = false;
   }
   if (r.not_parked) {
     d->manager_not_parked = true;
+    d->manager_not_parked_at_ms = done_ms;
     d->manager_ok_valid = false;
     nbt::app::log_info("mstrobe: manager kNotParked, witness invalid");
   }
@@ -135,12 +153,15 @@ void queue_settings(const ms_settings& s) {
 }
 
 void publish(const ms_engine& e, ms_gate gate, bool diag_ok,
-             const char* toast) {
+             const char* toast, const char* gate_reason = NULL) {
   pthread_mutex_lock(&g_mu);
   g_state.engine = e;
   g_state.gate = gate;
   g_state.diag_available = diag_ok;
   if (toast) snprintf(g_state.toast, sizeof(g_state.toast), "%s", toast);
+  if (gate_reason)
+    snprintf(g_state.gate_reason, sizeof(g_state.gate_reason), "%s",
+             gate_reason);
   pthread_mutex_unlock(&g_mu);
 }
 struct CarReadings {
@@ -152,27 +173,84 @@ struct CarReadings {
     gear.init(); speed.init();
   }
 };
-void set_witness_from(DiagCtx* real, const CarReadings& car,
-                      ms_engine* engine, uint32_t now) {
+WitnessInputs witness_inputs(DiagCtx* real, const CarReadings& car) {
   WitnessInputs in;
   in.manager_ok_valid = real->manager_ok_valid;
   in.manager_ok_at_ms = real->manager_ok_at_ms;
   in.manager_not_parked = real->manager_not_parked;
+  in.manager_not_parked_at_ms = real->manager_not_parked_at_ms;
   in.gear = car.gear;
   in.gear_at_ms = car.gear_at_ms;
   in.speed = car.speed;
   in.speed_at_ms = car.speed_at_ms;
-  ms_set_witness(engine, build_witness(in, now));
+  return in;
+}
+struct CarPoller {
+  CarReadings car;
+  char gear_raw[64];
+  char speed_raw[64];
+  CarPoller() { gear_raw[0] = 0; speed_raw[0] = 0; }
+  /* One speed+gear poll; raw values logged on change. A failed
+   * read leaves the timestamp old: >2 s without a successful poll
+   * invalidates the witness (timeout fail-safe). */
+  void poll(nbt::app::CarData& car_data, uint32_t now) {
+    char value[201];
+    uint64_t seq = 0;
+    if (car_data.read("driving.speedActual", value, sizeof(value),
+                      &seq)) {
+      SpeedReading sp = parse_speed(value);
+      if (strcmp(sp.raw, speed_raw) != 0)
+        nbt::app::log_info(
+            "mstrobe driving.speedActual raw='%s' present=%d zero=%d",
+            sp.raw, sp.present ? 1 : 0, sp.zero ? 1 : 0);
+      car.speed = sp;
+      car.speed_at_ms = now;
+      snprintf(speed_raw, sizeof(speed_raw), "%s", sp.raw);
+    }
+    if (car_data.read("driving.gear", value, sizeof(value), &seq)) {
+      GearReading g = parse_gear(value, kCdsGearParkNumeric);
+      if (strcmp(g.raw, gear_raw) != 0)
+        nbt::app::log_info(
+            "mstrobe driving.gear raw='%s' numeric=%d has_numeric=%d "
+            "park=%d reverse=%d",
+            g.raw, g.numeric, g.has_numeric ? 1 : 0, g.park ? 1 : 0,
+            g.reverse ? 1 : 0);
+      car.gear = g;
+      car.gear_at_ms = now;
+      snprintf(gear_raw, sizeof(gear_raw), "%s", g.raw);
+    }
+  }
+};
+void set_witness_from(DiagCtx* real, const CarReadings& car,
+                      ms_engine* engine, uint32_t now) {
+  ms_set_witness(engine, build_witness(witness_inputs(real, car), now));
+}
+/* Exact gate reason line for screen + log ("" when gate is ok). */
+void gate_reason_line(DiagCtx* real, const CarReadings& car, uint32_t now,
+                      bool diag_ok, bool car_data_ok, char* out,
+                      size_t n) {
+  const WitnessInputs in = witness_inputs(real, car);
+  GateReason r = diagnose_gate(in, now, diag_ok, car_data_ok);
+  if (r == kGateOk && probe_vetoes(real->last_status))
+    r = kGateProbeRefused;
+  if (r == kGateOk) {
+    if (n) out[0] = 0;
+    return;
+  }
+  format_gate_reason(out, n, r, in,
+                     real->last_status >= 0
+                         ? diag_status_name(real->last_status)
+                         : NULL);
 }
 
 // Harmless stand-still probe: hand back an output we do not hold
 // (lights nothing), or end the D542 function when every BDC output is
 // held and D542 is not in use. Skipped when pattern frames are already
 // proving stand-still (fresh manager verdict).
-void probe(DiagCtx* d, const ms_engine& e, uint32_t now, bool force) {
+int probe(DiagCtx* d, const ms_engine& e, uint32_t now, bool force) {
   if (!force && d->manager_ok_valid &&
       (uint32_t)(now - d->manager_ok_at_ms) < 900)
-    return;
+    return d->last_status;
   uint8_t frame[8];
   size_t n = 0;
   uint8_t target = MS_BDC;
@@ -183,13 +261,21 @@ void probe(DiagCtx* d, const ms_engine& e, uint32_t now, bool force) {
     }
   }
   if (n == 0) {
-    if (e.d542_active) return;  // police frames prove it; don't kill high
+    if (e.d542_active) return d->last_status;  // police frames prove it
     n = ms_frame_d542_high(10, frame);  // ticks=1: end function, no light
   }
   uint8_t resp[64];
   size_t rl = sizeof(resp);
   d->now_ms = now;
-  diag_transport(d, target, frame, n, resp, &rl);
+  // 1500 ms ECU timeout for the probe only: gateway lease/search
+  // and the MOST tunnel can be slow to first answer; pattern
+  // frames keep 500 ms. A probe timeout still does not veto P+0.
+  d->timeout_ms = 1500;
+  const int rc = diag_transport(d, target, frame, n, resp, &rl);
+  d->timeout_ms = 500;
+  nbt::app::log_info("mstrobe probe status=%s via=%d rc=%02X",
+                     diag_status_name(d->last_status), d->last_via, rc);
+  return d->last_status;
 }
 
 void* worker(void*) {
@@ -200,53 +286,30 @@ void* worker(void*) {
   ms_engine engine;
   ms_init(&engine, &diag_transport, &real, diag_ok ? 1 : 0);
   ms_set_settings(&engine, g_initial_settings, 0);
-  CarReadings car;
-  char gear_raw[64] = "";
-  char speed_raw[64] = "";
+  CarPoller poller;
+  CarReadings& car = poller.car;
   uint64_t last_car_poll = 0;
   bool ever_active = false;  // outputs/sessions touched: exit hand-back
   nbt::app::log_info("mstrobe diag %s car-data %s",
                      diag_ok ? "ready" : "unavailable",
                      car_data_ok ? "ready" : "unavailable");
-  publish(engine, ms_gate_check(&engine, 0), diag_ok,
-          diag_ok ? NULL : "Diagnostics not available");
+  {
+    char reason[128];
+    gate_reason_line(&real, car, 0, diag_ok, car_data_ok, reason,
+                     sizeof(reason));
+    publish(engine, ms_gate_check(&engine, 0), diag_ok,
+            diag_ok ? NULL : "Diagnostics not available", reason);
+  }
 
   while (!g_quit) {
     const uint64_t now64 = nbt::app::monotonic_ms();
     const uint32_t now = (uint32_t)now64;
     real.now_ms = now;
 
-    // Speed + gear witness sources, polled; raw values logged on
-    // change (not shown: no park/speed warning by design). A failed
-    // read leaves the timestamp old: >2 s without a successful
-    // poll invalidates the witness (timeout fail-safe).
+    // Speed + gear witness sources, polled every 200 ms.
     if (car_data_ok && now64 - last_car_poll >= 200) {
       last_car_poll = now64;
-      char value[201];
-      uint64_t seq = 0;
-      if (car_data.read("driving.speedActual", value, sizeof(value),
-                        &seq)) {
-        SpeedReading sp = parse_speed(value);
-        if (strcmp(sp.raw, speed_raw) != 0)
-          nbt::app::log_info(
-              "mstrobe driving.speedActual raw='%s' present=%d zero=%d",
-              sp.raw, sp.present ? 1 : 0, sp.zero ? 1 : 0);
-        car.speed = sp;
-        car.speed_at_ms = now;
-        snprintf(speed_raw, sizeof(speed_raw), "%s", sp.raw);
-      }
-      if (car_data.read("driving.gear", value, sizeof(value), &seq)) {
-        GearReading g = parse_gear(value, kCdsGearParkNumeric);
-        if (strcmp(g.raw, gear_raw) != 0)
-          nbt::app::log_info(
-              "mstrobe driving.gear raw='%s' numeric=%d has_numeric=%d "
-              "park=%d reverse=%d",
-              g.raw, g.numeric, g.has_numeric ? 1 : 0, g.park ? 1 : 0,
-              g.reverse ? 1 : 0);
-        car.gear = g;
-        car.gear_at_ms = now;
-        snprintf(gear_raw, sizeof(gear_raw), "%s", g.raw);
-      }
+      poller.poll(car_data, now);
     }
     if (engine.running != MS_PAT_NONE || engine.held_mask ||
         engine.session_mask)
@@ -257,8 +320,11 @@ void* worker(void*) {
         (uint32_t)(now - g_last_ui_ms) > 3000) {
       nbt::app::log_info("mstrobe watchdog: UI silent, fail-safe STOP");
       ms_stop_failsafe(&engine, now);
+      char reason[128];
+      gate_reason_line(&real, car, now, diag_ok, car_data_ok, reason,
+                       sizeof(reason));
       publish(engine, ms_gate_check(&engine, now), diag_ok,
-              "Stopped - outputs handed back");
+              "Stopped - outputs handed back", reason);
       continue;
     }
 
@@ -289,25 +355,67 @@ void* worker(void*) {
       if (cmd == kCmdStop) {
         ms_stop(&engine, now);  // never gated, no probe first
         snprintf(toast, sizeof(toast), "Stopped - outputs handed back");
+      } else if (cmd == kCmdManual && !on &&
+                 engine.running == MS_PAT_MANUAL) {
+        // Turning a manual group OFF is the safe direction: never
+        // probe/gate it (engine allows it gate-lost too).
+        ms_manual_toggle(&engine, (ms_group)arg, 0, now);
       } else {
-        // Fresh stand-still verdict before any output frame.
-        if (diag_ok) probe(&real, engine, now, true);
-        set_witness_from(&real, car, &engine, now);
-        const ms_gate g = cmd == kCmdStart
-                              ? ms_start(&engine, (ms_pattern)arg, now)
-                              : ms_manual_toggle(&engine, (ms_group)arg,
-                                                 on, now);
-        if (g != MS_GATE_OK) {
-          // No park warning in the UI (by design); reason goes to the log.
-          nbt::app::log_info("mstrobe start blocked: %s", ms_gate_str(g));
-          snprintf(toast, sizeof(toast), "Can't start right now");
+        // Fresh readings, probe, then re-poll: a slow probe must
+        // not stale the P+0 it is checking, and the gate is judged
+        // at post-probe time.
+        if (car_data_ok) poller.poll(car_data, now);
+        const int probe_status =
+            diag_ok ? probe(&real, engine, now, true) : -1;
+        const uint32_t now2 = (uint32_t)nbt::app::monotonic_ms();
+        if (car_data_ok) poller.poll(car_data, now2);
+        last_car_poll = now2;
+        set_witness_from(&real, car, &engine, now2);
+        const WitnessInputs in = witness_inputs(&real, car);
+        GateReason reason =
+            diagnose_gate(in, now2, diag_ok, car_data_ok);
+        if (reason == kGateOk && probe_vetoes(probe_status))
+          reason = kGateProbeRefused;
+        if (reason != kGateOk) {
+          char line[128];
+          format_gate_reason(line, sizeof(line), reason, in,
+                             probe_status >= 0
+                                 ? diag_status_name(probe_status)
+                                 : NULL);
+          nbt::app::log_info("mstrobe start blocked: %s", line);
+          snprintf(toast, sizeof(toast), "Can't start: %s", line);
+        } else {
+          const ms_gate g = cmd == kCmdStart
+                                ? ms_start(&engine, (ms_pattern)arg, now2)
+                                : ms_manual_toggle(&engine, (ms_group)arg,
+                                                   on, now2);
+          if (g != MS_GATE_OK) {
+            char line[128];
+            format_gate_reason(line, sizeof(line),
+                               diagnose_gate(in, now2, diag_ok,
+                                             car_data_ok),
+                               in,
+                               probe_status >= 0
+                                   ? diag_status_name(probe_status)
+                                   : NULL);
+            nbt::app::log_info("mstrobe start blocked: gate=%s %s",
+                               ms_gate_str(g), line);
+            snprintf(toast, sizeof(toast), "Can't start: %s", line);
+          } else if (cmd == kCmdStart) {
+            snprintf(toast, sizeof(toast), "%s running",
+                     pattern_name(arg));
+          }
         }
-        else if (cmd == kCmdStart)
-          snprintf(toast, sizeof(toast), "%s running", pattern_name(arg));
       }
-      set_witness_from(&real, car, &engine, now);
-      publish(engine, ms_gate_check(&engine, now), diag_ok,
-              toast[0] ? toast : NULL);
+      {
+        const uint32_t now3 = (uint32_t)nbt::app::monotonic_ms();
+        char reason[128];
+        gate_reason_line(&real, car, now3, diag_ok, car_data_ok, reason,
+                         sizeof(reason));
+        set_witness_from(&real, car, &engine, now3);
+        publish(engine, ms_gate_check(&engine, now3), diag_ok,
+                toast[0] ? toast : NULL, reason);
+      }
       continue;
     }
 
@@ -319,7 +427,13 @@ void* worker(void*) {
     const char* toast = NULL;
     if (was != MS_PAT_NONE && engine.running == MS_PAT_NONE)
       toast = "Stopped - outputs handed back";
-    publish(engine, ms_gate_check(&engine, now), diag_ok, toast);
+    {
+      char reason[128];
+      gate_reason_line(&real, car, now, diag_ok, car_data_ok, reason,
+                       sizeof(reason));
+      publish(engine, ms_gate_check(&engine, now), diag_ok, toast,
+              reason);
+    }
     usleep(20000);  // tick >= every 50 ms
   }
   // Exit/pause/stopping always hands everything back, gate or

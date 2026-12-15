@@ -5,9 +5,9 @@ nbt_6.5_armv7
 --bridge
 1.20
 --bridge-uses
-show,controller
+show,controller,diag,car-data
 --bridge-optional
-diag,touch,car-data,status,live-settings
+touch,status,live-settings
 --bridge-diag
 40:read+control,43:read+control,44:read+control
 --bridge-cds
