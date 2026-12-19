@@ -71,6 +71,9 @@ inline ms_settings settings_adjust(ms_settings s, int field, int delta,
       if (wrap) {
         if (m > MS_PAT_MANUAL) m = MS_PAT_WIGWAG;
         if (m < MS_PAT_WIGWAG) m = MS_PAT_MANUAL;
+      } else {  // tilt clamps: Manual + right stays Manual
+        if (m > MS_PAT_MANUAL) m = MS_PAT_MANUAL;
+        if (m < MS_PAT_WIGWAG) m = MS_PAT_WIGWAG;
       }
       s.default_mode = m;
       break;
@@ -90,7 +93,9 @@ inline ms_settings settings_adjust(ms_settings s, int field, int delta,
       break;
     }
     case kSetManualSteady:
-      s.manual_steady = s.manual_steady ? 0 : 1;
+      // Push/tap toggles; tilt sets by direction.
+      s.manual_steady = wrap ? (s.manual_steady ? 0 : 1)
+                             : (delta > 0 ? 1 : 0);
       break;
     default:
       break;

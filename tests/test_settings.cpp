@@ -56,6 +56,11 @@ int main() {
   assert(settings_adjust(s, kSetHeadlights, -1, false).headlight_pct == 10);
   assert(settings_adjust(s, kSetManualSteady, 1, true).manual_steady == 0);
   assert(settings_adjust(d, kSetManualSteady, -1, false).manual_steady == 0);
+  // Tilt direction is absolute, and default-mode tilt clamps.
+  assert(settings_adjust(d, kSetManualSteady, 1, false).manual_steady == 1);
+  { ms_settings m = d; m.default_mode = MS_PAT_MANUAL;
+    assert(settings_adjust(m, kSetDefaultMode, 1, false).default_mode ==
+           MS_PAT_MANUAL); }
 
   // Serialize/parse round-trip + tolerant parse.
   ms_settings want = {MS_PAT_POLICE, 500, 60, 0};

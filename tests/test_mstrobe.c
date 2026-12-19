@@ -5,16 +5,18 @@
 
 static char logbuf[65536]; static size_t loglen;
 static int script_nrc_at = -1, script_nrc = 0, call_count;
+static int script_fail_all = 0;
 static int mock(void *ctx, uint8_t t, const uint8_t *u, size_t n,
                 uint8_t *r, size_t *rl) {
   size_t i; (void)ctx;
   loglen += (size_t)snprintf(logbuf+loglen, sizeof logbuf-loglen, "%02X:", t);
   for (i=0;i<n;i++) loglen += (size_t)snprintf(logbuf+loglen, sizeof logbuf-loglen, "%02X", u[i]);
   loglen += (size_t)snprintf(logbuf+loglen, sizeof logbuf-loglen, "\n");
+  if (script_fail_all) { call_count++; return 0x22; }
   if (call_count++ == script_nrc_at) return script_nrc;
   r[0]=(uint8_t)(u[0]+0x40); *rl=1; return 0;
 }
-static void reset(void){loglen=0;logbuf[0]=0;call_count=0;script_nrc_at=-1;}
+static void reset(void){loglen=0;logbuf[0]=0;call_count=0;script_nrc_at=-1;script_fail_all=0;}
 static void expect(const char *want){
   if (strcmp(logbuf,want)){printf("FAIL\n--- got ---\n%s--- want ---\n%s",logbuf,want);assert(0);}
 }
@@ -233,6 +235,26 @@ int main(void){
     reset(); ms_stop_failsafe(&e,1000);
     assert(strstr(logbuf,"40:2F4501000D"));
     assert(strstr(logbuf,"43:31023000")); }
+
+  /* 18 STOP hand-back failure is retained for a STOP retry, not
+   * claimed handed back: held/session bits survive a totally
+   * failed STOP, and the next STOP (transport healed) clears. */
+  { ms_engine e=eng(1); ms_manual_toggle(&e,MS_GRP_FL,1,1000);
+    ms_manual_toggle(&e,MS_GRP_HIGH,1,1100);
+    reset(); script_fail_all=1; ms_stop(&e,1200);
+    assert(e.running==MS_PAT_NONE);
+    assert(e.held_mask!=0); assert(e.session_mask!=0);
+    assert(e.flm_started[0] && e.flm_started[1]);
+    reset(); ms_stop(&e,1300);  /* healed: retry hands back */
+    assert(strstr(logbuf,"40:2F4501000D"));
+    assert(strstr(logbuf,"43:31023000"));
+    assert(e.held_mask==0); assert(e.session_mask==0);
+    assert(!e.flm_started[0] && !e.flm_started[1]); }
+  { ms_engine e=eng(1); ms_start(&e,MS_PAT_WIGWAG,1000);
+    reset(); script_fail_all=1; ms_stop_failsafe(&e,1100);
+    assert(e.held_mask!=0); assert(e.session_mask!=0);
+    reset(); ms_stop(&e,1200);
+    assert(e.held_mask==0); assert(e.session_mask==0); }
 
   printf("mstrobe: all tests pass\n");
   return 0;

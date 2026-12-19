@@ -1,4 +1,6 @@
-# MDeck MStrobe v0.4.1 (native SDK)
+# MDeck MStrobe v0.4.7 (native SDK)
+
+> **Personal app, not in the NBTFoundry catalogue** (catalogue submission closed unmerged; driving strobe is not catalogue-acceptable). This repo is the sanitized source of the current personal build: no personal logo bitmap, no VIN, no signing keys. 0.4.7: STOP hand-back retry with honest unconfirmed toast, Manual-page focus memory, heartbeat before render. Not yet car-tested as packaged.
 
 Exterior light patterns (wigwag, police, covert, manual) for the
 reference car, a 2019 BMW F90 M5 pre-LCI (NBTevo_W20204I, 1440x540),
@@ -7,7 +9,7 @@ headlamp modules (0x43/0x44) for high beam / DRL, BDC (0x40) held
 outputs for indicators. App id `mdeck-mstrobe`, bridge 1.20, signed
 diag policy `40:read+control+drive,43:read+control+drive,44:read+control+drive`.
 
-> **Warning - no moving-car gate (v0.4.1).** Patterns and manual
+> **Warning - no moving-car gate (since v0.4.1).** Patterns and manual
 > toggles can start and continue **while the car is moving**. There is
 > no speed/Park/witness check, no auto-STOP on movement and no
 > park-warning UI. Flashing exterior-light patterns may be illegal
@@ -29,7 +31,7 @@ diag policy `40:read+control+drive,43:read+control+drive,44:read+control+drive`.
 
 ## Safety case
 
-- **No moving-car gate, by design (v0.4.1).** The signed policy
+- **No moving-car gate, by design (since v0.4.1).** The signed policy
   requests `read+control+drive` on BDC 0x40 and FLM01 0x43/0x44;
   the `drive` verb lifts the Manager standing-still gate, and the
   app itself has no speed/Park/witness check, no car-data cap, no

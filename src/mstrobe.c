@@ -92,6 +92,16 @@ static int handback_one(ms_engine *e, uint8_t out) {
     return xfer(e, MS_BDC, f, n) == 0; }
 }
 
+/* Hand back every BDC output; returns the mask of outputs whose
+ * hand-back totally failed, so STOP can keep those bits (and the
+ * session) and a later STOP retries exactly them. */
+static unsigned handback_all(ms_engine *e) {
+  unsigned failed = 0; int i;
+  for (i = 0; i < MS_OUT_COUNT; i++)
+    if (!handback_one(e, ms_bdc_outputs[i])) failed |= 1u << i;
+  return failed;
+}
+
 static void apply_bdc_mask(ms_engine *e, unsigned want) {
   uint8_t f[6]; int i;
   if (want == e->held_mask) return;
@@ -315,37 +325,41 @@ void ms_stop(ms_engine *e, uint32_t now) {
   uint8_t f[28]; int i;
   (void)now; /* STOP ignores pacing and gates: hand-back is always allowed */
   if (e->d542_active) { xfer(e, MS_BDC, f, ms_frame_d542_high(10, f)); e->d542_active = 0; }
-  /* Hand back ALL six outputs whenever we ever opened the BDC
+  /* Hand back ALL outputs whenever we ever opened the BDC
    * session, not only held_mask bits: a held-on frame whose reply
    * was lost (timeout/NRC) can leave an output lit that held_mask
    * never recorded. Returning control of an output we do not hold
    * is harmless (the stand-still probe relies on it). No session
    * and nothing held = no frames, so exit before any start is
-   * silent. */
-  if ((e->session_mask & 1u) || e->held_mask) {
-    for (i = 0; i < MS_OUT_COUNT; i++) handback_one(e, ms_bdc_outputs[i]);
-    e->held_mask = 0;
-  }
+   * silent. Outputs whose hand-back totally failed stay in
+   * held_mask with the session open, so pressing STOP again
+   * retries them instead of claiming everything is back. */
+  if ((e->session_mask & 1u) || e->held_mask)
+    e->held_mask = handback_all(e);
   for (i = 0; i < 2; i++) {
     static const uint8_t close_f[2] = {0x10, 0x01};
     e->flm_pending_valid[i] = 0;
     /* Stop the routine whenever the session was opened, even if the
-     * start frame's reply was lost and flm_started never set. */
+     * start frame's reply was lost and flm_started never set. A
+     * failed stop/close keeps the started/session bits so a later
+     * STOP retries; only success clears them. */
     if (e->flm_started[i] || (e->session_mask & (1u << (i + 1)))) {
-      /* Stop routine, then default session: FLM returns to BDC switch
-       * control and no extended session is left to time out (DTC risk). */
-      xfer(e, i ? MS_FLM_R : MS_FLM_L, f, ms_frame_flm_stop(f));
-      e->flm_started[i] = 0; e->flm_mode[i] = MS_FLM_OFF;
-    }
-    if (e->session_mask & (1u << (i + 1))) {
-      xfer(e, i ? MS_FLM_R : MS_FLM_L, close_f, 2);
-      e->session_mask &= ~(1u << (i + 1));
+      if (xfer(e, i ? MS_FLM_R : MS_FLM_L, f, ms_frame_flm_stop(f)) == 0) {
+        e->flm_started[i] = 0; e->flm_mode[i] = MS_FLM_OFF;
+        if ((e->session_mask & (1u << (i + 1))) &&
+            xfer(e, i ? MS_FLM_R : MS_FLM_L, close_f, 2) == 0)
+          e->session_mask &= ~(1u << (i + 1));
+      } else {
+        e->flm_started[i] = 1;
+      }
     }
   }
-  if (e->session_mask & 1u) {
+  if ((e->session_mask & 1u) && !e->held_mask) {
     static const uint8_t close_f[2] = {0x10, 0x01};
-    xfer(e, MS_BDC, close_f, 2); /* after hand-backs: BDC reclaims outputs */
-    e->session_mask &= ~1u;
+    /* After hand-backs: BDC reclaims outputs. A failed close keeps
+     * the session bit so a later STOP retries it. */
+    if (xfer(e, MS_BDC, close_f, 2) == 0)
+      e->session_mask &= ~1u;
   }
   e->running = MS_PAT_NONE; e->manual_mask = 0; e->manual_high = 0;
   e->manual_blink_on = 1;
@@ -355,20 +369,28 @@ void ms_stop_failsafe(ms_engine *e, uint32_t now) {
   uint8_t f[28]; int i;
   (void)now; /* ungated: no pacing or session check */
   if (e->d542_active) { xfer(e, MS_BDC, f, ms_frame_d542_high(10, f)); e->d542_active = 0; }
-  /* 0x40: ReturnControl every BDC output, held or not. */
-  for (i = 0; i < MS_OUT_COUNT; i++) handback_one(e, ms_bdc_outputs[i]);
-  e->held_mask = 0;
+  /* 0x40: ReturnControl every BDC output, held or not. Failed
+   * hand-backs stay in held_mask/session_mask for a STOP retry. */
+  e->held_mask = handback_all(e);
+  e->session_mask = e->held_mask ? 1u : 0;
   /* 0x43/0x44: stop the FLM routine, then default session. */
   for (i = 0; i < 2; i++) {
     static const uint8_t close_f[2] = {0x10, 0x01};
     e->flm_pending_valid[i] = 0;
-    xfer(e, i ? MS_FLM_R : MS_FLM_L, f, ms_frame_flm_stop(f));
-    e->flm_started[i] = 0; e->flm_mode[i] = MS_FLM_OFF;
-    xfer(e, i ? MS_FLM_R : MS_FLM_L, close_f, 2);
+    if (xfer(e, i ? MS_FLM_R : MS_FLM_L, f, ms_frame_flm_stop(f)) == 0) {
+      e->flm_started[i] = 0; e->flm_mode[i] = MS_FLM_OFF;
+      if (xfer(e, i ? MS_FLM_R : MS_FLM_L, close_f, 2) != 0)
+        e->session_mask |= 1u << (i + 1);
+    } else {
+      e->flm_started[i] = 1;
+      e->session_mask |= 1u << (i + 1);
+    }
   }
-  { static const uint8_t close_f[2] = {0x10, 0x01};
-    xfer(e, MS_BDC, close_f, 2); }
-  e->session_mask = 0;
+  if (!e->held_mask) {
+    static const uint8_t close_f[2] = {0x10, 0x01};
+    if (xfer(e, MS_BDC, close_f, 2) != 0)
+      e->session_mask |= 1u;
+  }
   e->running = MS_PAT_NONE; e->manual_mask = 0; e->manual_high = 0;
   e->manual_blink_on = 1;
 }

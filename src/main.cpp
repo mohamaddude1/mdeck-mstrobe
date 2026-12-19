@@ -154,7 +154,10 @@ void* worker(void*) {
         (uint32_t)(now - g_last_ui_ms) > 3000) {
       nbt::app::log_info("mstrobe watchdog: UI silent, fail-safe STOP");
       ms_stop_failsafe(&engine, now);
-      publish(engine, diag_ok, "Stopped - outputs handed back");
+      publish(engine, diag_ok,
+              (engine.held_mask || engine.session_mask)
+                  ? "STOP again - hand-back not confirmed"
+                  : "Stopped - outputs handed back");
       continue;
     }
 
@@ -183,7 +186,10 @@ void* worker(void*) {
       toast[0] = 0;
       if (cmd == kCmdStop) {
         ms_stop(&engine, now);  // never gated
-        snprintf(toast, sizeof(toast), "Stopped - outputs handed back");
+        snprintf(toast, sizeof(toast), "%s",
+                 (engine.held_mask || engine.session_mask)
+                     ? "STOP again - hand-back not confirmed"
+                     : "Stopped - outputs handed back");
       } else if (!diag_ok) {
         snprintf(toast, sizeof(toast), "Diagnostics not available");
       } else {
@@ -208,7 +214,7 @@ void* worker(void*) {
 
     ms_tick(&engine, now);  // never auto-STOPs on movement
     publish(engine, diag_ok, NULL);
-    usleep(20000);  // tick >= every 50 ms
+    usleep(50000);  // 50 ms worker yield (AA coexistence)
   }
   // Exit/pause/stopping always hands everything back, moving or
   // not: ungated ReturnControl 0x40 + routine-stop 0x43/0x44
@@ -323,13 +329,15 @@ int main(int argc, char** argv) {
   size_t focus = g_state.screen == kManual
                      ? 0
                      : (size_t)(loaded.default_mode - MS_PAT_WIGWAG);
-  size_t return_focus = focus;  // focus to restore leaving Options
+  size_t return_focus = focus;
+  size_t manual_focus = 0;  // focus memory for Manual page
   uint64_t toast_until = 0;
   char toast_shown[96] = "";
   bool exit_requested = false;
 
   while (!lifecycle.stopping() && !exit_requested) {
     const uint64_t now = nbt::app::monotonic_ms();
+    lifecycle.tick(now, NULL, NULL); // heartbeat before render
     g_last_ui_ms = (uint32_t)now;  // worker watchdog heartbeat
     AppState snap;
     pthread_mutex_lock(&g_mu); snap = g_state; pthread_mutex_unlock(&g_mu);
@@ -379,7 +387,8 @@ int main(int argc, char** argv) {
           } else {
             pthread_mutex_lock(&g_mu); g_state.screen = next;
             pthread_mutex_unlock(&g_mu);
-            focus = snap.screen == kOptions ? return_focus : 3;
+            if (snap.screen == kManual) manual_focus = focus;
+              focus = snap.screen == kOptions ? return_focus : 3;
           }
           break;
         }
@@ -398,13 +407,21 @@ int main(int argc, char** argv) {
           break;
         }
         case nbt::ui::Action::kOther:
-          // Tilt left/right adjusts the focused setting in Options.
-          if (snap.screen == kOptions && focus < view.items.count() &&
-              view.actions[focus] == kActSetting &&
-              (ev.key == nbt::ui::kNavLeft ||
-               ev.key == nbt::ui::kNavRight)) {
-            edit_field = view.action_arg[focus];
-            edit_delta = ev.key == nbt::ui::kNavRight ? 1 : -1;
+          // Tilt left/right: adjust the focused Options setting,
+          // otherwise move focus prev/next with wrap. Never dead.
+          if (ev.key == nbt::ui::kNavLeft ||
+              ev.key == nbt::ui::kNavRight) {
+            const int delta = ev.key == nbt::ui::kNavRight ? 1 : -1;
+            if (snap.screen == kOptions && focus < view.items.count() &&
+                view.actions[focus] == kActSetting) {
+              edit_field = view.action_arg[focus];
+              edit_delta = delta;
+            } else if (view.items.count()) {
+              const size_t n = view.items.count();
+              focus = delta > 0 ? (focus + 1) % n
+                                : (focus + n - 1) % n;
+              page.focus = focus;
+            }
           }
           break;
         case nbt::ui::Action::kHold:  // finger held on a tile = tap it
@@ -430,7 +447,7 @@ int main(int argc, char** argv) {
             case kActManualPage:
               pthread_mutex_lock(&g_mu); g_state.screen = kManual;
               pthread_mutex_unlock(&g_mu);
-              focus = 0;
+              focus = manual_focus;
               break;
             case kActOptions:
               pthread_mutex_lock(&g_mu);
@@ -474,6 +491,7 @@ int main(int argc, char** argv) {
                                    : kHome;
               pthread_mutex_lock(&g_mu); g_state.screen = next;
               pthread_mutex_unlock(&g_mu);
+              if (snap.screen == kManual) manual_focus = focus;
               focus = snap.screen == kOptions ? return_focus : 3;
               break;
             }
@@ -551,7 +569,7 @@ int main(int argc, char** argv) {
       }
     }
     window.show(page, now);
-    window.wait(50);
+    window.wait(100);  // 10 Hz UI, worker pattern timing unchanged
   }
   // Every exit route lands here, incl. lifecycle.stopping()
   // (SIGTERM / iDrive retaking the screen = pause): STOP + full
